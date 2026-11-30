@@ -37,6 +37,7 @@ import {
   normalizeShopSlug,
   savePublicClientProfile,
   getShopLocalDateTime,
+  getActiveBarbers,
 } from '../lib/shopUtils';
 import { BarberPinLockModal } from '../components/QRPosterModal';
 import LegalComplianceModal from '../components/LegalComplianceModal';
@@ -200,12 +201,7 @@ export default function PublicBookingView() {
   const walkInAllowed = effectiveShop?.walkInOpen !== false;
 
   const barbers = useMemo(
-    () =>
-      Array.isArray(effectiveShop?.barbers) && effectiveShop.barbers.length > 0
-        ? effectiveShop.barbers
-        : [
-            { id: 'barber-1', name: 'Barbero Titular', role: 'Master Barber' },
-          ],
+    () => getActiveBarbers(effectiveShop, 'Barbero Titular'),
     [effectiveShop]
   );
 

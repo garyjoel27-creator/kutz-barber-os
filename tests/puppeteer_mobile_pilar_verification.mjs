@@ -287,6 +287,11 @@ async function runVerification() {
     // =========================================================================
     console.log('3. Testing José Barber Hub (/?shop=joseh-barber) & Tactile Agenda Modal at 390x844...');
     const josePage = await browser.newPage();
+    const josePageErrors = [];
+    josePage.on('pageerror', (err) => josePageErrors.push(err.message));
+    josePage.on('console', (msg) => {
+      if (msg.type() === 'error') josePageErrors.push(msg.text());
+    });
     await josePage.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
     await josePage.goto(`${baseUrl}/?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
 
@@ -433,13 +438,31 @@ async function runVerification() {
     });
     await new Promise((r) => setTimeout(r, 150));
 
+    // Switch to Equipo tab and add 2nd chair ("Marcos Sillón 2")
+    await josePage.click('[data-testid="tab-team"]');
+    await josePage.waitForSelector('[data-testid="add-barber-btn"]');
+    await josePage.click('[data-testid="add-barber-btn"]');
+    await josePage.waitForSelector('[data-testid="new-barber-name-input"]');
+    await josePage.type('[data-testid="new-barber-name-input"]', 'Marcos Sillón 2');
+    await josePage.type('[data-testid="new-barber-role-input"]', 'Degradados');
+    await josePage.click('[data-testid="confirm-add-barber-btn"]');
+    await new Promise((r) => setTimeout(r, 150));
+
     // Save to localStorage + Blobs (/sync)
     await josePage.click('[data-testid="save-schedule-services-btn"]');
     await new Promise((r) => setTimeout(r, 500));
 
-    // Hard reload and verify Schedule + Edited Price + New Service survived!
+    // Hard reload and verify Schedule + Edited Price + New Service + Team survived!
     await josePage.reload({ waitUntil: 'networkidle0' });
     await new Promise((r) => setTimeout(r, 350));
+    const dashboardChairsWithTeam = await josePage.evaluate(() => ({
+      scrollW: document.documentElement.scrollWidth,
+      innerW: window.innerWidth,
+      hasMarcos: document.body.textContent.includes('Marcos Sillón 2'),
+    }));
+    assert.strictEqual(dashboardChairsWithTeam.hasMarcos, true, 'Dashboard must render newly added Marcos Sillón 2 after reload');
+    assert.ok(dashboardChairsWithTeam.scrollW <= dashboardChairsWithTeam.innerW, 'Dashboard 0px overflow with 2nd chair');
+
     await josePage.click('[data-testid="open-schedule-services-btn"]');
     await josePage.waitForSelector('[data-testid="schedule-services-modal"]');
 
@@ -480,21 +503,35 @@ async function runVerification() {
     );
     assert.strictEqual(persistedServices.hasNewService, true, 'Newly added service must persist after reload');
 
+    await josePage.click('[data-testid="tab-team"]');
+    await new Promise((r) => setTimeout(r, 150));
+    const persistedTeam = await josePage.evaluate(() => {
+      const modal = document.querySelector('[data-testid="schedule-services-modal"]');
+      const names = modal ? Array.from(modal.querySelectorAll('input[aria-label^="Nombre de "]')).map((i) => i.value) : [];
+      return names.includes('Marcos Sillón 2');
+    });
+    assert.strictEqual(persistedTeam, true, 'Newly added barber Marcos Sillón 2 must persist in Equipo tab after reload');
+
     await josePage.click('[aria-label="Cerrar horarios y tarifas"]');
     await new Promise((r) => setTimeout(r, 150));
 
-    // Verify customer QR portal (/r/joseh-barber) renders updated service & price
+    // Verify customer QR portal (/r/joseh-barber) renders updated service, price & team member (Step 1 -> Step 2)
     await josePage.goto(`${baseUrl}/r/joseh-barber`, { waitUntil: 'networkidle0' });
-    const qrPortalUpdated = await josePage.evaluate((expectedPrice) => {
+    const qrStep1 = await josePage.evaluate((expectedPrice) => {
       const txt = document.body.textContent || '';
       return {
         hasNewService: txt.includes('Masaje Capilar Express'),
         hasNewPrice19: txt.includes('19€'),
-        hasUpdatedPrice: txt.includes(`${expectedPrice}€`)
+        hasUpdatedPrice: txt.includes(`${expectedPrice}€`),
       };
     }, firstPriceMeta.expectedPrice);
-    assert.strictEqual(qrPortalUpdated.hasNewService && qrPortalUpdated.hasNewPrice19, true, 'Public QR portal /r/joseh-barber must show newly saved service & 19€ price');
-    assert.strictEqual(qrPortalUpdated.hasUpdatedPrice, true, 'Public QR portal /r/joseh-barber must show incremented service price');
+    assert.strictEqual(qrStep1.hasNewService && qrStep1.hasNewPrice19, true, 'Public QR portal /r/joseh-barber Step 1 must show newly saved service & 19€ price');
+    assert.strictEqual(qrStep1.hasUpdatedPrice, true, 'Public QR portal /r/joseh-barber Step 1 must show incremented service price');
+
+    await josePage.evaluate(() => document.querySelector('[data-testid="booking-next-step"]')?.click());
+    await new Promise((r) => setTimeout(r, 180));
+    const qrStep2HasMarcos = await josePage.evaluate(() => (document.body.textContent || '').includes('Marcos Sillón 2'));
+    assert.strictEqual(qrStep2HasMarcos, true, 'Public QR portal /r/joseh-barber Step 2 must show newly added barber Marcos Sillón 2');
 
     // Verify Client Create -> Reload -> Edit -> Reload -> Delete (No Resurrection) -> Reload
     await josePage.goto(`${baseUrl}/clients?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
@@ -521,6 +558,38 @@ async function runVerification() {
     await new Promise((r) => setTimeout(r, 350));
     const clientCreated = await josePage.evaluate(() => document.body.textContent.includes('Cliente Persistencia UI'));
     assert.strictEqual(clientCreated, true, 'Newly created client must survive reload');
+
+    // Verify Mejora #2: Agenda Tactil Autocomplete auto-fills name & phone in 1 tap and persists appointment
+    await josePage.goto(`${baseUrl}/?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
+    await josePage.evaluate(() => {
+      const slotBtn = Array.from(document.querySelectorAll('span')).find((s) => s.textContent.trim() === '16:00');
+      slotBtn?.parentElement?.parentElement?.click();
+    });
+    await josePage.waitForSelector('[data-testid="agenda-client-name-input"]');
+    await josePage.type('[data-testid="agenda-client-name-input"]', 'Persistencia');
+    await josePage.waitForSelector('[data-testid="client-suggestion-item"]');
+    await josePage.click('[data-testid="client-suggestion-item"]');
+    const filledAgendaFields = await josePage.evaluate(() => ({
+      name: document.querySelector('[data-testid="agenda-client-name-input"]')?.value,
+      phone: document.querySelector('[data-testid="agenda-client-phone-input"]')?.value,
+    }));
+    assert.strictEqual(filledAgendaFields.name, 'Cliente Persistencia UI', 'Autocomplete must fill full client name');
+    assert.strictEqual(filledAgendaFields.phone, '612998877', 'Autocomplete must fill client WhatsApp phone');
+    await josePage.evaluate(() => {
+      const saveApt = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Guardar Cita')
+      );
+      saveApt?.click();
+    });
+    await new Promise((r) => setTimeout(r, 450));
+    await josePage.reload({ waitUntil: 'networkidle0' });
+    await new Promise((r) => setTimeout(r, 350));
+    const aptPersisted = await josePage.evaluate(() => document.body.textContent.includes('Cliente Persistencia UI'));
+    assert.strictEqual(aptPersisted, true, 'Autocompleted manual appointment must survive browser reload');
+
+    // Return to /clients & open profile to edit + delete
+    await josePage.goto(`${baseUrl}/clients?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
+    await new Promise((r) => setTimeout(r, 300));
 
     // Open client's profile & edit name
     await josePage.evaluate(() => {
@@ -578,9 +647,10 @@ async function runVerification() {
       document.body.textContent.includes('Cliente Editado VIP') || document.body.textContent.includes('Cliente Persistencia UI')
     );
     assert.strictEqual(clientResurrected, false, 'Deleted client must NOT resurrect after reload');
+    assert.strictEqual(josePageErrors.length, 0, `Expected 0 runtime page/console errors, got: ${JSON.stringify(josePageErrors)}`);
 
     await josePage.close();
-    console.log(`   ✔ PASS: José's Hub has 1 real chair (José), 0€ clean cashier, centered modal (top=${agendaModalMetrics.top}px), AND 100% reload persistence across Horarios, Tarifas, QR Portal & Clientes CRUD.`);
+    console.log(`   ✔ PASS: José's Hub has 1 real chair (José), 0€ clean cashier, centered modal (top=${agendaModalMetrics.top}px), AND 100% reload persistence across Horarios, Tarifas, Equipo, Autocompletado, QR Portal & Clientes CRUD (0 runtime errors).`);
 
     console.log('\n=======================================================================');
     console.log('ALL PUPPETEER MOBILE & MULTI-TENANT EMPIRICAL VERIFICATIONS PASSED!');

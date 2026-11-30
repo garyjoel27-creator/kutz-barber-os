@@ -43,6 +43,7 @@ import {
   buildWhatsAppUrl,
   getShopLocalDateTime,
   resolveServicePrice,
+  getActiveBarbers,
 } from '../lib/shopUtils';
 import { getClientPortrait } from '../lib/imageUtils';
 import VisualAgendaTimeline from '../components/VisualAgendaTimeline';
@@ -57,60 +58,78 @@ const QUICK_SERVICES = [
 ];
 
 function buildChairsForShop(shop, slug) {
+  const defaultShowcase = [
+    {
+      id: 'SILLÓN 1',
+      barberId: 'rex',
+      barber: 'REX',
+      specialty: 'Degradados',
+      status: 'CUTTING',
+      clientId: '3',
+      clientName: 'Álex Rivera',
+      service: 'Skin Fade #000 + Navaja',
+      price: 18,
+    },
+    {
+      id: 'SILLÓN 2',
+      barberId: 'kiko',
+      barber: 'KIKO',
+      specialty: 'Corte & Street',
+      status: 'WALKIN',
+      clientId: null,
+      clientName: '',
+      service: '',
+    },
+    {
+      id: 'SILLÓN 3',
+      barberId: 'nico',
+      barber: 'NICO',
+      specialty: 'Barba & Tijera',
+      status: 'BEARD',
+      clientId: '2',
+      clientName: 'Dani Morales',
+      service: 'Low Taper + Ritual Toalla',
+      price: 20,
+    },
+  ];
+
+  const rawBarbers = Array.isArray(shop?.barbers) ? shop.barbers : [];
   if (slug === DEFAULT_SHOP_SLUG) {
-    return [
-      {
-        id: 'SILLÓN 1',
-        barberId: 'rex',
-        barber: 'REX',
-        specialty: 'Degradados',
-        status: 'CUTTING',
-        clientId: '3',
-        clientName: 'Álex Rivera',
-        service: 'Skin Fade #000 + Navaja',
-        price: 18,
-      },
-      {
-        id: 'SILLÓN 2',
-        barberId: 'kiko',
-        barber: 'KIKO',
-        specialty: 'Corte & Street',
-        status: 'WALKIN',
-        clientId: null,
-        clientName: '',
-        service: '',
-      },
-      {
-        id: 'SILLÓN 3',
-        barberId: 'nico',
-        barber: 'NICO',
-        specialty: 'Barba & Tijera',
-        status: 'BEARD',
-        clientId: '2',
-        clientName: 'Dani Morales',
-        service: 'Low Taper + Ritual Toalla',
-        price: 20,
-      },
-    ];
+    const untouchedDemo =
+      rawBarbers.length === 3 &&
+      rawBarbers.every((b) => b.available !== false) &&
+      rawBarbers[0]?.id === 'rex' &&
+      rawBarbers[1]?.id === 'kiko' &&
+      rawBarbers[2]?.id === 'nico' &&
+      rawBarbers[0]?.name === 'REX' &&
+      rawBarbers[1]?.name === 'KIKO' &&
+      rawBarbers[2]?.name === 'NICO';
+    if (untouchedDemo || rawBarbers.length === 0) return defaultShowcase;
   }
 
-  const shopBarbers =
-    Array.isArray(shop?.barbers) && shop.barbers.length > 0
-      ? shop.barbers
-      : [{ id: 'b1', name: 'Barbero Titular', specialty: 'Master Barber' }];
-
-  return shopBarbers.map((b, idx) => ({
-    id: b.chair || `SILLÓN ${idx + 1}`,
-    barberId: b.id,
-    barber: b.name || `Barbero ${idx + 1}`,
-    specialty: b.specialty || b.role || 'Master Barber',
-    status: 'WALKIN',
-    clientId: null,
-    clientName: '',
-    service: '',
-    price: null,
-    appointmentId: null,
-  }));
+  const shopBarbers = getActiveBarbers(shop, 'Barbero Titular');
+  return shopBarbers.map((b, idx) => {
+    const demoPreset = slug === DEFAULT_SHOP_SLUG ? defaultShowcase.find((d) => d.barberId === b.id) : null;
+    if (demoPreset) {
+      return {
+        ...demoPreset,
+        barber: b.name || demoPreset.barber,
+        specialty: b.specialty || b.role || demoPreset.specialty,
+      };
+    }
+    return {
+      id: b.chair || `SILLÓN ${idx + 1}`,
+      barberId: b.id,
+      barber: b.name || `Barbero ${idx + 1}`,
+      specialty: b.specialty || b.role || 'Master Barber',
+      status: 'WALKIN',
+      clientId: null,
+      clientName: '',
+      service: '',
+      price: null,
+      appointmentId: null,
+    };
+  });
 }
 
 const CHAIR_STATES = {
@@ -203,14 +222,10 @@ const Dashboard = () => {
   }, [activeShop?.services]);
 
   const shopBarbersList = useMemo(() => {
-    if (Array.isArray(activeShop?.barbers) && activeShop.barbers.length > 0) {
-      if (activeShop.barbers.length === 1) {
-        return [activeShop.barbers[0].name];
-      }
-      return ['Cualquiera', ...activeShop.barbers.map((b) => b.name)];
-    }
-    return ['Barbero Titular'];
-  }, [activeShop?.barbers]);
+    const active = getActiveBarbers(activeShop, 'Barbero Titular');
+    if (active.length === 1) return [active[0].name];
+    return ['Cualquiera', ...active.map((b) => b.name)];
+  }, [activeShop]);
 
   const [walkInForm, setWalkInForm] = useState(() => ({
     name: '',
@@ -339,7 +354,7 @@ const Dashboard = () => {
     });
   }, [activeShopSlug, barbersSignature, activeShop]);
 
-  const handleSaveShopScheduleAndServices = async ({ schedule: updatedSchedule, services: updatedServices }) => {
+  const handleSaveShopScheduleAndServices = async ({ schedule: updatedSchedule, services: updatedServices, barbers: updatedBarbers }) => {
     soundFx.playClick();
     soundFx.triggerHaptic(15);
     const fullSchedule = {
@@ -349,30 +364,37 @@ const Dashboard = () => {
       daysOpen: updatedSchedule.workDays,
     };
 
+    const hasBarbers = Array.isArray(updatedBarbers) && updatedBarbers.length > 0;
     const state = loadLocalShopState(activeShopSlug);
     const nextConfig = {
       ...activeShop,
       schedule: fullSchedule,
       services: updatedServices,
+      ...(hasBarbers ? { barbers: updatedBarbers } : {}),
       updatedAt: Date.now(),
     };
     saveLocalShopState(activeShopSlug, { ...state, config: nextConfig });
 
     let dispatchRes = null;
+    const payload = {
+      schedule: fullSchedule,
+      services: updatedServices,
+      ...(hasBarbers ? { barbers: updatedBarbers } : {}),
+    };
     if (updateShopScheduleAndServices) {
-      dispatchRes = await updateShopScheduleAndServices({ schedule: fullSchedule, services: updatedServices });
+      dispatchRes = await updateShopScheduleAndServices(payload);
     } else {
       dispatchRes = await dispatchBarberAction(
         activeShopSlug,
         'update_shop_schedule',
-        { schedule: fullSchedule, services: updatedServices },
+        payload,
         shopPin
       );
     }
     setIsScheduleEditorOpen(false);
     setIsServiceDurationsOpen(false);
     if (dispatchRes?.remoteSynced) {
-      showToast('✓ Horarios y tarifas guardados en la nube y actualizados en la web QR');
+      showToast('✓ Horarios, tarifas y equipo guardados en la nube y actualizados en la web QR');
     } else {
       showToast('⚠️ Guardado en este dispositivo · pendiente de PIN o conexión para subir a la web QR');
     }
@@ -1710,8 +1732,9 @@ const Dashboard = () => {
           <VisualAgendaTimeline
             appointments={enrichedAppointments}
             services={activeShop?.services || []}
-            barberId={activeShop?.barbers?.[0]?.id || 'joseh'}
-            barberName={activeShop?.barbers?.[0]?.name || 'José'}
+            clients={clients}
+            barberId={activeShop?.barbers?.find((b) => b.available !== false)?.id || activeShop?.barbers?.[0]?.id || 'joseh'}
+            barberName={activeShop?.barbers?.find((b) => b.available !== false)?.name || activeShop?.barbers?.[0]?.name || 'José'}
             schedule={activeShop?.schedule || {}}
             shop={activeShop}
             quickCreateTrigger={quickCreateAptTick}

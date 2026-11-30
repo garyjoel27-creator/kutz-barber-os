@@ -637,6 +637,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
           ...prev,
           ...(patch.schedule ? { schedule: patch.schedule } : {}),
           ...(Array.isArray(patch.services) ? { services: patch.services } : {}),
+          ...(Array.isArray(patch.barbers) && patch.barbers.length > 0 ? { barbers: patch.barbers } : {}),
           ...(patch.walkInOpen !== undefined ? { walkInOpen: Boolean(patch.walkInOpen) } : {}),
           updatedAt
         };

@@ -657,3 +657,42 @@ export function isPublicBookingPath(pathname) {
   const normalized = '/' + resolved.join('/');
   return normalized === '/reservar' || normalized.startsWith('/r/');
 }
+
+/**
+ * Matches habitual clients by accent-insensitive name or phone digits for agenda autocomplete.
+ */
+export function matchClientsByQuery(query = '', clients = [], limit = 5) {
+  const raw = String(query || '').trim();
+  if (raw.length < 2 || !Array.isArray(clients) || clients.length === 0) return [];
+  const normText = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+  const qName = normText(raw);
+  const qDigits = raw.replace(/\D/g, '');
+  const matches = [];
+  for (const c of clients) {
+    if (!c || !c.name) continue;
+    const nameMatch = normText(c.name).includes(qName);
+    const cDigits = String(c.phone || '').replace(/\D/g, '');
+    const phoneMatch = qDigits.length >= 3 && cDigits.includes(qDigits);
+    if (nameMatch || phoneMatch) {
+      matches.push(c);
+      if (matches.length >= limit) break;
+    }
+  }
+  return matches;
+}
+
+/**
+ * Returns active staff/chairs (barbers with available !== false), preserving fallback if all are paused.
+ */
+export function getActiveBarbers(shop, fallbackName = 'Barbero Titular') {
+  const list = Array.isArray(shop?.barbers) ? shop.barbers : [];
+  if (list.length === 0) {
+    return [{ id: 'b1', name: fallbackName, role: fallbackName, specialty: fallbackName, available: true }];
+  }
+  const active = list.filter((b) => b && b.available !== false);
+  return active.length > 0 ? active : list;
+}

@@ -681,6 +681,7 @@ export default async function handler(request, context) {
               }
             : {}),
           ...(Array.isArray(payload.services) ? { services: payload.services } : {}),
+          ...(Array.isArray(payload.barbers) && payload.barbers.length > 0 ? { barbers: payload.barbers } : {}),
           ...(payload.walkInOpen !== undefined ? { walkInOpen: Boolean(payload.walkInOpen) } : {}),
           ...(typeof payload.themeId === 'string' && payload.themeId.trim() ? { themeId: payload.themeId.trim() } : {}),
           updatedAt: Date.now()
@@ -688,7 +689,8 @@ export default async function handler(request, context) {
         await setShopConfig(shopSlug, updatedShop);
         await appendAuditLog(shopSlug, 'update_shop_schedule', {
           walkInOpen: updatedShop.walkInOpen !== false,
-          servicesCount: Array.isArray(updatedShop.services) ? updatedShop.services.length : 0
+          servicesCount: Array.isArray(updatedShop.services) ? updatedShop.services.length : 0,
+          barbersCount: Array.isArray(updatedShop.barbers) ? updatedShop.barbers.length : 0
         });
         const { pin: _p, ...safeUpdated } = updatedShop;
         return new Response(JSON.stringify({

@@ -22,6 +22,8 @@ import {
 import {
   resolveServicePrice,
   SHOP_JOSEH_CONFIG,
+  matchClientsByQuery,
+  getActiveBarbers,
 } from '../src/lib/shopUtils.js';
 import { getClientPortrait } from '../src/lib/imageUtils.js';
 
@@ -523,6 +525,56 @@ export function registerAuditV2BarberOsTests(runner) {
       expect(appQr.status).toBe(200);
       const appQrJson = await appQr.json();
       expect(appQrJson.matchedClient.id).toBe(`c-qr-${qrAptId}`);
+    });
+
+    runner.it('AV2.11: Autocomplete matchClientsByQuery & Team management (add, rename, pause barbers across /sync, /public-state & /booking)', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+
+      // 1. matchClientsByQuery matches by partial name (accent-insensitive) or phone digits
+      const sampleClients = [
+        { id: 'c1', name: 'Álex Rivera', phone: '+34 612 345 678', treatment: 'Skin Fade #000' },
+        { id: 'c2', name: 'Carlos Pérez', phone: '699 112 233', treatment: 'Barba' },
+      ];
+      expect(matchClientsByQuery('alex', sampleClients).map((c) => c.id)).toEqual(['c1']);
+      expect(matchClientsByQuery('699112', sampleClients).map((c) => c.id)).toEqual(['c2']);
+      expect(matchClientsByQuery('a', sampleClients)).toEqual([]);
+
+      // 2. Team management via update_shop_schedule persists to Blobs & filters paused barbers in /public-state + /booking
+      const updTeam = await syncHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: {
+            action: 'update_shop_schedule',
+            payload: {
+              barbers: [
+                { id: 'joseh', name: 'José', role: 'Master', specialty: 'Master', available: false },
+                { id: 'b-marcos', name: 'Marcos Sillón 2', role: 'Fade', specialty: 'Fade', available: true },
+              ],
+            },
+          },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(updTeam.status).toBe(200);
+
+      // Private /sync still retains paused member so barber can unpause later
+      const privSync = await (
+        await syncHandler(makeRequest(`https://example.test/api/shops/${slug}/sync?pin=2023`), { params: { shopSlug: slug } })
+      ).json();
+      expect(privSync.config.barbers.length).toBe(2);
+      expect(privSync.config.barbers.some((b) => b.id === 'b-marcos' && b.available === true)).toBe(true);
+
+      // Public portal /public-state exposes only active barbers & getActiveBarbers agrees
+      const pubState = await (
+        await bookingHandler(
+          makeRequest(`https://example.test/api/shops/${slug}/public-state?date=2026-12-03`),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(pubState.shop.barbers.map((b) => b.id)).toEqual(['b-marcos']);
+      expect(getActiveBarbers(privSync.config).map((b) => b.id)).toEqual(['b-marcos']);
     });
   });
 }

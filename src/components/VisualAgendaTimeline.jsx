@@ -15,7 +15,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import { soundFx } from '../lib/soundFx';
-import { getShopLocalDateTime } from '../lib/shopUtils';
+import { getShopLocalDateTime, matchClientsByQuery, getActiveBarbers } from '../lib/shopUtils';
 
 const DEFAULT_START_HOUR = 8;
 const DEFAULT_END_HOUR = 22;
@@ -140,6 +140,7 @@ function computeOverlapLayout(appointments = []) {
 export default function VisualAgendaTimeline({
   appointments = [],
   services = [],
+  clients = [],
   barberId = 'joseh',
   barberName = 'José',
   schedule = {},
@@ -163,10 +164,7 @@ export default function VisualAgendaTimeline({
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const [selectedBarberFilter, setSelectedBarberFilter] = useState('all');
 
-  const shopBarbers = useMemo(
-    () => (Array.isArray(shop?.barbers) ? shop.barbers : []),
-    [shop?.barbers]
-  );
+  const shopBarbers = useMemo(() => getActiveBarbers(shop, barberName), [shop, barberName]);
 
   // Live clock tick every 60s
   const [clockTick, setClockTick] = useState(0);
@@ -189,6 +187,8 @@ export default function VisualAgendaTimeline({
   const [quickSlot, setQuickSlot] = useState('10:00');
   const [quickName, setQuickName] = useState('');
   const [quickPhone, setQuickPhone] = useState('');
+  const [quickMatchedClientId, setQuickMatchedClientId] = useState(null);
+  const [autocompleteDismissed, setAutocompleteDismissed] = useState(false);
   const [quickServiceId, setQuickServiceId] = useState(services[0]?.id || 's1');
   const [quickServiceName, setQuickServiceName] = useState(
     services[0]?.name || 'Corte (incluye cejas)'
@@ -247,6 +247,8 @@ export default function VisualAgendaTimeline({
     setQuickSlot(selectedDayInfo?.openTime || '10:00');
     setQuickName('');
     setQuickPhone('');
+    setQuickMatchedClientId(null);
+    setAutocompleteDismissed(false);
     setQuickServiceId(defaultSvc.id);
     setQuickServiceName(defaultSvc.name);
     setQuickDuration(Number(defaultSvc.durationMinutes) || 60);
@@ -320,6 +322,8 @@ export default function VisualAgendaTimeline({
     setQuickSlot(hourLabel);
     setQuickName('');
     setQuickPhone('');
+    setQuickMatchedClientId(null);
+    setAutocompleteDismissed(false);
     setQuickServiceId(defaultSvc.id);
     setQuickServiceName(defaultSvc.name);
     setQuickDuration(Number(defaultSvc.durationMinutes) || 60);
@@ -333,6 +337,8 @@ export default function VisualAgendaTimeline({
     setQuickSlot(apt.timeSlot || apt.time || '10:00');
     setQuickName(apt.clientName || '');
     setQuickPhone(apt.clientPhone || '');
+    setQuickMatchedClientId(apt.matchedClientId || null);
+    setAutocompleteDismissed(true);
     const matchedSvc = services.find(
       (s) => s.id === apt.serviceId || s.name === apt.serviceName
     );
@@ -505,6 +511,7 @@ export default function VisualAgendaTimeline({
           ? '🔒 Bloqueo / Descanso'
           : quickName.trim() || editingApt.clientName || 'Cliente',
         clientPhone: quickPhone.trim(),
+        ...(quickMatchedClientId ? { matchedClientId: quickMatchedClientId } : {}),
         serviceId: isBreakBlock ? 'block' : matchedSvc?.id || quickServiceId,
         serviceName: isBreakBlock ? 'Horario Bloqueado' : quickServiceName,
         price: isBreakBlock ? 0 : matchedSvc?.price ?? editingApt.price ?? 20,
@@ -530,6 +537,7 @@ export default function VisualAgendaTimeline({
     onAddManual({
       clientName: clientLabel,
       clientPhone: quickPhone.trim(),
+      ...(quickMatchedClientId && !isBreakBlock ? { matchedClientId: quickMatchedClientId } : {}),
       serviceId: isBreakBlock ? 'block' : matchedSvc?.id || quickServiceId,
       serviceName: isBreakBlock ? 'Horario Bloqueado' : quickServiceName,
       price: isBreakBlock ? 0 : matchedSvc?.price ?? 20,
@@ -544,6 +552,7 @@ export default function VisualAgendaTimeline({
     setModalMode(null);
     setQuickName('');
     setQuickPhone('');
+    setQuickMatchedClientId(null);
   };
 
   const handleDeleteFromModal = () => {
@@ -1045,41 +1054,107 @@ export default function VisualAgendaTimeline({
               </div>
             </div>
 
-            {/* 3. Datos del Cliente y Servicio (Sincronizado con Duración) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <span className="text-[11px] font-bold text-[#9CA3AF] block mb-1">
-                  Nombre del Cliente:
-                </span>
-                <input
-                  type="text"
-                  placeholder="Ej. Carlos (o vacío para bloqueo)"
-                  value={quickName}
-                  onChange={(e) => setQuickName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-xs text-white focus:outline-none focus:border-[#10B981]"
-                />
-              </div>
+            {/* 3. Datos del Cliente (con autocompletado de habituales), Teléfono y Servicio */}
+            {(() => {
+              const queryStr = quickName.trim().length >= 2 ? quickName : quickPhone;
+              const suggestions = !autocompleteDismissed
+                ? matchClientsByQuery(queryStr, clients, 5)
+                : [];
+              return (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="relative">
+                      <span className="text-[11px] font-bold text-[#9CA3AF] block mb-1">
+                        Nombre del Cliente:
+                      </span>
+                      <input
+                        type="text"
+                        data-testid="agenda-client-name-input"
+                        placeholder="Ej. Carlos (o vacío para bloqueo)"
+                        value={quickName}
+                        onChange={(e) => {
+                          setQuickName(e.target.value);
+                          setQuickMatchedClientId(null);
+                          setAutocompleteDismissed(false);
+                        }}
+                        className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-xs text-white focus:outline-none focus:border-[#10B981]"
+                      />
+                      {suggestions.length > 0 && (
+                        <div
+                          data-testid="client-autocomplete-list"
+                          className="absolute left-0 right-0 top-full mt-1 z-30 rounded-xl bg-[#141820] border border-[#10B981]/60 shadow-2xl overflow-hidden max-h-48 overflow-y-auto"
+                        >
+                          {suggestions.map((cl) => (
+                            <button
+                              key={cl.id}
+                              type="button"
+                              data-testid="client-suggestion-item"
+                              onClick={() => {
+                                soundFx.playClick();
+                                setQuickName(cl.name);
+                                setQuickPhone(cl.phone || '');
+                                setQuickMatchedClientId(cl.id);
+                                setAutocompleteDismissed(true);
+                              }}
+                              className="w-full px-3 py-2.5 text-left hover:bg-[#1B202B] border-b border-[#252A36] last:border-b-0 flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-white truncate">{cl.name}</p>
+                                <p className="text-[11px] text-[#34D399] truncate">
+                                  {cl.treatment || cl.treatments?.[0]?.formula || 'Cliente habitual'}
+                                </p>
+                              </div>
+                              {cl.phone && (
+                                <span className="text-[11px] font-mono text-[#9CA3AF] shrink-0">
+                                  {cl.phone}
+                                </span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
 
-              <div>
-                <span className="text-[11px] font-bold text-[#9CA3AF] block mb-1">
-                  Servicio (ajusta duración auto):
-                </span>
-                <select
-                  value={quickServiceName}
-                  onChange={(e) => handleServiceSelectChange(e.target.value)}
-                  className="w-full px-3 py-2.5 min-h-[44px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-xs text-white"
-                >
-                  {(services.length > 0
-                    ? services
-                    : [{ id: 'def', name: 'Corte (incluye cejas)', durationMinutes: 60 }]
-                  ).map((s) => (
-                    <option key={s.id} value={s.name}>
-                      {s.name} ({s.durationMinutes || 60}m)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+                    <div>
+                      <span className="text-[11px] font-bold text-[#9CA3AF] block mb-1">
+                        WhatsApp (opcional):
+                      </span>
+                      <input
+                        type="tel"
+                        data-testid="agenda-client-phone-input"
+                        placeholder="612 345 678"
+                        value={quickPhone}
+                        onChange={(e) => {
+                          setQuickPhone(e.target.value);
+                          setAutocompleteDismissed(false);
+                        }}
+                        className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-xs text-white focus:outline-none focus:border-[#10B981]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="text-[11px] font-bold text-[#9CA3AF] block mb-1">
+                      Servicio (ajusta duración auto):
+                    </span>
+                    <select
+                      value={quickServiceName}
+                      onChange={(e) => handleServiceSelectChange(e.target.value)}
+                      className="w-full px-3 py-2.5 min-h-[44px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-xs text-white"
+                    >
+                      {(services.length > 0
+                        ? services
+                        : [{ id: 'def', name: 'Corte (incluye cejas)', durationMinutes: 60 }]
+                      ).map((s) => (
+                        <option key={s.id} value={s.name}>
+                          {s.name} ({s.durationMinutes || 60}m)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Botones de Acción Táctiles (>= 44px) */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-2 border-t border-[#252A36]">
