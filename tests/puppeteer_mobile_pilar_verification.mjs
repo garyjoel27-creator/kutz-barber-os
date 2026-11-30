@@ -296,14 +296,25 @@ async function runVerification() {
         hasJoseChair: rawText.includes('José (Joseh_barber.style)'),
         hasFakeRexChair: rawText.includes('KIKO') || rawText.includes('NICO'),
         hasZeroCashier: rawText.includes('Caja Hoy: 0€'),
-        hasScheduleBtn: Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Horario apertura'))
+        hasScheduleBtn: Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Horarios y Tarifas'))
       };
     });
 
     assert.strictEqual(joseDashboardState.hasJoseChair, true, 'Dashboard for joseh-barber must display José in Sillón 1');
     assert.strictEqual(joseDashboardState.hasFakeRexChair, false, 'Dashboard for joseh-barber must NOT display REX/KIKO/NICO');
     assert.strictEqual(joseDashboardState.hasZeroCashier, true, 'Dashboard for joseh-barber must start at 0€ instead of fake 126€');
-    assert.strictEqual(joseDashboardState.hasScheduleBtn, true, 'Dashboard must include Horario apertura editor button');
+    assert.strictEqual(joseDashboardState.hasScheduleBtn, true, 'Dashboard must include Horarios y Tarifas modal button');
+
+    // Open visual Schedule & Services modal and verify both tabs (Horarios + Carta y Precios)
+    await josePage.evaluate(() => document.querySelector('[data-testid="open-schedule-services-btn"]')?.click());
+    await new Promise((r) => setTimeout(r, 150));
+    const schedModalOk = await josePage.evaluate(() => {
+      const m = document.querySelector('[data-testid="schedule-services-modal"]');
+      return Boolean(m && m.textContent.includes('Horarios y Tarifas') && m.textContent.includes('Carta y Precios'));
+    });
+    assert.strictEqual(schedModalOk, true, 'Visual ScheduleAndServicesModal must render with Horarios and Carta y Precios tabs');
+    await josePage.evaluate(() => document.querySelector('[aria-label="Cerrar horarios y tarifas"]')?.click());
+    await new Promise((r) => setTimeout(r, 120));
 
     // Verify VeriFactu Shield banner inside Cash/Caja drawer + Private Legal Hub (3 tabs incl. DPA)
     await josePage.evaluate(() => {
