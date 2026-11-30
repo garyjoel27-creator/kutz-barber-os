@@ -1,13 +1,25 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { X, ShieldAlert, Zap, Clock, UserX, CheckCircle2, MessageSquare, AlertTriangle, Users, Plus } from 'lucide-react';
 import { useClients } from '../context/ClientContext';
+import { useShop } from '../context/ShopContext';
 
 const NoShowShieldModal = ({ isOpen, onClose }) => {
   const { clients, waitlist, addWaitlistEntry, removeWaitlistEntry, notifyFlashSlot, recordNoShow } = useClients();
+  const shopCtx = useShop();
+  const activeShop = shopCtx?.activeShop || null;
+  const shopBarbers = useMemo(
+    () =>
+      Array.isArray(activeShop?.barbers) && activeShop.barbers.length > 0
+        ? activeShop.barbers.map((b) => b.name).filter(Boolean)
+        : ['Barbero Titular'],
+    [activeShop?.barbers]
+  );
+  const defaultService = activeShop?.services?.[0]?.name || 'Corte & Barba';
   const [slotTime, setSlotTime] = useState('18:30');
-  const [barberName, setBarberName] = useState('REX');
+  const [selectedBarber, setSelectedBarber] = useState('');
+  const barberName = selectedBarber && shopBarbers.includes(selectedBarber) ? selectedBarber : shopBarbers[0];
   const [notice, setNotice] = useState('');
-  const [newWaitlistClient, setNewWaitlistClient] = useState({ clientName: '', phone: '', service: 'Skin Fade + Barba' });
+  const [newWaitlistClient, setNewWaitlistClient] = useState({ clientName: '', phone: '', service: defaultService });
   const [showAddWaitlist, setShowAddWaitlist] = useState(false);
 
   if (!isOpen) return null;
@@ -99,12 +111,14 @@ const NoShowShieldModal = ({ isOpen, onClose }) => {
               />
               <select
                 value={barberName}
-                onChange={(e) => setBarberName(e.target.value)}
-                className="px-2.5 py-1.5 bg-[#0E1117] border border-[#252A36] rounded-lg text-xs font-mono text-[#34D399]"
+                onChange={(e) => setSelectedBarber(e.target.value)}
+                className="px-2.5 py-1.5 bg-[#0E1117] border border-[#252A36] rounded-lg text-xs font-semibold text-[#34D399]"
               >
-                <option value="REX">REX</option>
-                <option value="KIKO">KIKO</option>
-                <option value="NICO">NICO</option>
+                {shopBarbers.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

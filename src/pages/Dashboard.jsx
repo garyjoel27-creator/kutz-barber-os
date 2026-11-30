@@ -465,9 +465,9 @@ const Dashboard = () => {
           formula: matched.treatments?.[0]?.formula || matched.treatment || '',
           barber: targetChair.barber || activeShop?.barbers?.[0]?.name || 'Barbero',
           notes: `Servicio completado en ${chairId}`,
+          incrementCompletedVisit: true,
         });
-      }
-      if (matched && recordCompletedVisit) {
+      } else if (!usedBono && matched && recordCompletedVisit) {
         recordCompletedVisit(matched.id);
       }
 
@@ -523,6 +523,7 @@ const Dashboard = () => {
           clientId: matched?.id || null,
           appointmentId: targetChair.appointmentId || null,
           serviceName: targetChair.service || 'Corte en sillón',
+          skipClientAppend: Boolean(matched),
         },
         shopPin
       ).catch(() => {});
@@ -842,7 +843,8 @@ const Dashboard = () => {
       totalServices += srvAmt;
       totalProducts += prdAmt;
       if (s.method === 'bizum') bizumTotal += lineTotal;
-      else if (s.method !== 'bono') cashTotal += lineTotal;
+      else if (s.method === 'bono') cashTotal += prdAmt;
+      else cashTotal += lineTotal;
 
       const bKey = String(s.barber || defaultBarberKey).toUpperCase();
       if (!byBarber[bKey]) {

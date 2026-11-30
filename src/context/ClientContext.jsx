@@ -827,6 +827,12 @@ export const ClientProvider = ({ children }) => {
         lastService: newSession.name,
         lastVisit: newSession.date,
         treatment: newSession.name,
+        ...(sessionData.incrementCompletedVisit
+          ? {
+              completedVisits: (c.completedVisits || 0) + 1,
+              reliabilityScore: Math.min(100, (c.reliabilityScore || 100) + 10)
+            }
+          : {}),
         ...(shouldUpdatePortrait ? { avatar: afterPhoto, photo: afterPhoto } : {}),
         treatments: [newSession, ...existing]
       };
@@ -986,6 +992,8 @@ export const ClientProvider = ({ children }) => {
       ...client,
       lastVisit: dateStr,
       treatment: client.treatment || createdTreatment.name,
+      completedVisits: (client.completedVisits || 0) + 1,
+      reliabilityScore: Math.min(100, (client.reliabilityScore || 100) + 10),
       bonos: updatedBonos,
       treatments: [createdTreatment, ...(client.treatments || [])],
       updatedAt: timestamp

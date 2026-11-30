@@ -377,7 +377,7 @@ export default async function handler(request, context) {
 
       // 1-TOUCH ACTION: FINISH SERVICE
       if (action === 'finish') {
-        const { chairId, clientId, appointmentId, serviceName, formulaNotes } = payload;
+        const { chairId, clientId, appointmentId, serviceName, formulaNotes, skipClientAppend } = payload;
         if (appointmentId) {
           const aptIndex = appointments.findIndex(a => String(a.id) === String(appointmentId));
           if (aptIndex !== -1) {
@@ -389,7 +389,7 @@ export default async function handler(request, context) {
             await setShopAppointments(shopSlug, appointments);
           }
         }
-        if (clientId && (formulaNotes || serviceName)) {
+        if (!skipClientAppend && clientId && (formulaNotes || serviceName)) {
           const clientIndex = clients.findIndex(c => String(c.id) === String(clientId));
           if (clientIndex !== -1) {
             const client = clients[clientIndex];

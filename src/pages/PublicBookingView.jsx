@@ -197,14 +197,14 @@ export default function PublicBookingView() {
   const shopAddress = effectiveShop?.address || 'Calle Mayor 14, Madrid';
   const shopPhone = effectiveShop?.phone || '+34 600 123 456';
 
+  const walkInAllowed = effectiveShop?.walkInOpen !== false;
+
   const barbers = useMemo(
     () =>
       Array.isArray(effectiveShop?.barbers) && effectiveShop.barbers.length > 0
         ? effectiveShop.barbers
         : [
-            { id: 'rex', name: 'Rex', role: 'Master Barber' },
-            { id: 'kiko', name: 'Kiko', role: 'Fade Specialist' },
-            { id: 'nico', name: 'Nico', role: 'Barba & Tijera' },
+            { id: 'barber-1', name: 'Barbero Titular', role: 'Master Barber' },
           ],
     [effectiveShop]
   );
@@ -637,7 +637,7 @@ export default function PublicBookingView() {
 
         if (res && !res.ok) {
           const errData = await res.json().catch(() => ({}));
-          if (res.status === 403 || errData?.paused || errData?.error === 'shop_inactive') {
+          if (errData?.paused || errData?.error === 'shop_inactive') {
             setRemotePaused(true);
           }
           setFormError(
@@ -760,7 +760,7 @@ export default function PublicBookingView() {
 
         if (res && !res.ok) {
           const errData = await res.json().catch(() => ({}));
-          if (res.status === 403 || errData?.paused || errData?.error === 'shop_inactive') {
+          if (errData?.paused || errData?.error === 'shop_inactive') {
             setRemotePaused(true);
           }
           setFormError(
@@ -1228,51 +1228,82 @@ export default function PublicBookingView() {
                 </div>
               )}
               {/* Mode Selector Tabs (min-h-44px for ergonomic thumb tapping) */}
-              <div className="grid grid-cols-2 gap-2 my-5 p-1 rounded-xl bg-[#141820] border border-[#252A36]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFx.playClick();
-                    setBookingMode('appointment');
-                    setFormError('');
-                  }}
-                  className={`py-2.5 px-3 min-h-[44px] rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    bookingMode === 'appointment'
-                      ? 'bg-[#10B981] text-[#07090C] shadow-[0_2px_10px_rgba(16,185,129,0.3)]'
-                      : 'text-[#9CA3AF] hover:text-white'
-                  }`}
+              {walkInAllowed ? (
+                <div className="grid grid-cols-2 gap-2 my-5 p-1 rounded-xl bg-[#141820] border border-[#252A36]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFx.playClick();
+                      setBookingMode('appointment');
+                      setFormError('');
+                    }}
+                    className={`py-2.5 px-3 min-h-[44px] rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      bookingMode === 'appointment'
+                        ? 'bg-[#10B981] text-[#07090C] shadow-[0_2px_10px_rgba(16,185,129,0.3)]'
+                        : 'text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    <Calendar size={14} />
+                    <span>Día y Hora</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFx.playClick();
+                      setBookingMode('walkin');
+                      setFormError('');
+                    }}
+                    className={`py-2.5 px-3 min-h-[44px] rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      bookingMode === 'walkin'
+                        ? 'bg-[#10B981] text-[#07090C] shadow-[0_2px_10px_rgba(16,185,129,0.3)]'
+                        : 'text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    <Clock size={14} />
+                    <span>Cola en Vivo ({publicQueueCount})</span>
+                  </button>
+                </div>
+              ) : (
+                <div
+                  data-testid="walkin-closed-banner"
+                  className="my-4 px-3.5 py-2.5 rounded-xl bg-[#141820] border border-[#252A36] text-xs text-[#D1D5DB] flex items-center justify-between gap-2"
                 >
-                  <Calendar size={14} />
-                  <span>Día y Hora</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFx.playClick();
-                    setBookingMode('walkin');
-                    setFormError('');
-                  }}
-                  className={`py-2.5 px-3 min-h-[44px] rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    bookingMode === 'walkin'
-                      ? 'bg-[#10B981] text-[#07090C] shadow-[0_2px_10px_rgba(16,185,129,0.3)]'
-                      : 'text-[#9CA3AF] hover:text-white'
-                  }`}
-                >
-                  <Clock size={14} />
-                  <span>Cola en Vivo ({publicQueueCount})</span>
-                </button>
-              </div>
+                  <span className="font-semibold text-white flex items-center gap-1.5">
+                    <Calendar size={14} className="text-[#10B981]" />
+                    <span>Reserva con cita previa</span>
+                  </span>
+                  <span className="text-[11px] text-[#9CA3AF]">Cola sin cita cerrada hoy</span>
+                </div>
+              )}
 
               {formError && (
-                <div className="mb-4 p-3.5 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/50 text-xs font-bold text-[#FCA5A5]">
-                  ⚠️ {formError}
+                <div
+                  data-testid="booking-form-error"
+                  className="mb-4 p-3.5 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/50 text-xs font-bold text-[#FCA5A5] space-y-2"
+                >
+                  <p>⚠️ {formError}</p>
+                  {walkInAllowed &&
+                    bookingMode === 'appointment' &&
+                    String(formError).toLowerCase().includes('sin cita') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFx.playClick();
+                          setBookingMode('walkin');
+                          setFormError('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#10B981] text-[#07090C] text-xs font-bold cursor-pointer"
+                      >
+                        Ir a Cola en Vivo (Sin cita) →
+                      </button>
+                    )}
                 </div>
               )}
 
               {/* ============================================================= */}
               {/* MODO 1: ASISTENTE GUIADO EN 3 PASOS (SERVICIO -> HORA -> OK)  */}
               {/* ============================================================= */}
-              {bookingMode === 'appointment' ? (
+              {(!walkInAllowed || bookingMode === 'appointment') ? (
                 <form onSubmit={handleAppointmentSubmit} className="space-y-4">
                   {/* Barra visual de 3 pasos */}
                   <div

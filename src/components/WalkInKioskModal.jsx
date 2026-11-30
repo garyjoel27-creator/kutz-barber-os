@@ -1,16 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Tv, Plus, Users, Scissors, MessageSquare, CheckCircle2, Maximize2, Minimize2 } from 'lucide-react';
 import { useClients } from '../context/ClientContext';
+import { useShop } from '../context/ShopContext';
 import { soundFx } from '../lib/soundFx';
 
 const WalkInKioskModal = ({ isOpen, onClose }) => {
   const { walkInQueue, addWalkIn, removeWalkIn, notifyWalkInWhatsApp } = useClients();
+  const shopCtx = useShop();
+  const activeShop = shopCtx?.activeShop || null;
+  const shopBarbers = useMemo(
+    () =>
+      Array.isArray(activeShop?.barbers) && activeShop.barbers.length > 0
+        ? activeShop.barbers.map((b) => b.name).filter(Boolean)
+        : ['Barbero Titular'],
+    [activeShop?.barbers]
+  );
+  const defaultService = activeShop?.services?.[0]?.name || 'Corte de Cabello';
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [newEntry, setNewEntry] = useState({
     name: '',
     phone: '',
-    service: 'Corte Skin Fade Express (30m)',
+    service: defaultService,
     barber: 'Cualquiera',
     waitMinutes: 20
   });
@@ -252,12 +263,14 @@ const WalkInKioskModal = ({ isOpen, onClose }) => {
                   <select
                     value={newEntry.barber}
                     onChange={(e) => setNewEntry({ ...newEntry, barber: e.target.value })}
-                    className="px-2 py-2 bg-[#141820] border border-[#252A36] rounded-lg text-white font-mono text-xs"
+                    className="px-2 py-2 bg-[#141820] border border-[#252A36] rounded-lg text-white text-xs"
                   >
-                    <option value="Cualquiera">Cualquier Barber</option>
-                    <option value="REX">REX (Fade Master)</option>
-                    <option value="KIKO">KIKO</option>
-                    <option value="NICO">NICO</option>
+                    <option value="Cualquiera">Cualquier barbero</option>
+                    {shopBarbers.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
                   </select>
                   <select
                     value={newEntry.waitMinutes}
