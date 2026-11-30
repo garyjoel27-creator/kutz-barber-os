@@ -664,10 +664,10 @@ export function registerRedesignTier1Tests(runner) {
 
       const modalFiles = [
         'src/components/ClientModal.jsx',
-        'src/components/AIAssistantModal.jsx',
-        'src/components/LuminaMorphModal.jsx',
+        'src/components/ReelStudioModal.jsx',
         'src/components/NoShowShieldModal.jsx',
         'src/components/RGPDConsentModal.jsx',
+        'src/components/ThemePickerModal.jsx',
         'src/components/WalkInKioskModal.jsx'
       ];
       for (const m of modalFiles) {

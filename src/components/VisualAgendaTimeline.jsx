@@ -145,6 +145,7 @@ export default function VisualAgendaTimeline({
   barberName = 'José',
   schedule = {},
   shop = null,
+  quickCreateTrigger = 0,
   onReschedule,
   onApprove,
   onSeat,
@@ -156,6 +157,12 @@ export default function VisualAgendaTimeline({
   const days = useMemo(() => buildUpcomingDays(7, shop), [shop]);
   const todayIso = days[0]?.iso;
   const [selectedDate, setSelectedDate] = useState(todayIso);
+  const [selectedBarberFilter, setSelectedBarberFilter] = useState('all');
+
+  const shopBarbers = useMemo(
+    () => (Array.isArray(shop?.barbers) ? shop.barbers : []),
+    [shop?.barbers]
+  );
 
   // Live clock tick every 60s
   const [clockTick, setClockTick] = useState(0);
@@ -186,13 +193,27 @@ export default function VisualAgendaTimeline({
     Number(services[0]?.durationMinutes) || 60
   );
 
-  // Appointments for the selected date
+  // Appointments filtered by selected date AND multi-barber filter
   const dayAppointments = useMemo(() => {
+    const activeBarberObj =
+      selectedBarberFilter !== 'all'
+        ? shopBarbers.find((b) => String(b.id) === String(selectedBarberFilter))
+        : null;
     return appointments.filter((apt) => {
-      if (!apt.date) return selectedDate === todayIso;
-      return apt.date === selectedDate;
+      const dateMatch = !apt.date ? selectedDate === todayIso : apt.date === selectedDate;
+      if (!dateMatch) return false;
+      if (selectedBarberFilter === 'all' || shopBarbers.length <= 1) return true;
+      if (apt.isBlock && (!apt.barberId || apt.barberId === 'any')) return true;
+      const aptBid = String(apt.barberId || '').trim();
+      const aptBname = String(apt.barberName || apt.barber || '').trim().toLowerCase();
+      if (!aptBid || aptBid === 'any') return true;
+      if (aptBid === String(selectedBarberFilter)) return true;
+      if (activeBarberObj?.name && aptBname === String(activeBarberObj.name).trim().toLowerCase()) {
+        return true;
+      }
+      return false;
     });
-  }, [appointments, selectedDate, todayIso]);
+  }, [appointments, selectedDate, todayIso, selectedBarberFilter, shopBarbers]);
 
   const overlapLayout = useMemo(
     () => computeOverlapLayout(dayAppointments),
@@ -212,6 +233,21 @@ export default function VisualAgendaTimeline({
     const closeTime = dayHrs.closeTime || schedule?.closeTime || '18:00';
     return { dow, isOpen, openTime, closeTime };
   }, [days, selectedDate, schedule]);
+
+  // Trigger create modal when user taps "+ Nuevo -> Nueva Cita"
+  useEffect(() => {
+    if (!quickCreateTrigger) return;
+    const defaultSvc = services[0] || { id: 's1', name: 'Corte', durationMinutes: 60 };
+    setModalMode('create');
+    setEditingApt(null);
+    setQuickSlot(selectedDayInfo?.openTime || '10:00');
+    setQuickName('');
+    setQuickPhone('');
+    setQuickServiceId(defaultSvc.id);
+    setQuickServiceName(defaultSvc.name);
+    setQuickDuration(Number(defaultSvc.durationMinutes) || 60);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickCreateTrigger]);
 
   // Count per day for badges
   const countsByDate = useMemo(() => {
@@ -482,14 +518,19 @@ export default function VisualAgendaTimeline({
       ? '🔒 Bloqueo / Descanso'
       : quickName.trim() || 'Cliente Telefónico';
 
+    const selectedBarberObj =
+      selectedBarberFilter !== 'all'
+        ? shopBarbers.find((b) => String(b.id) === String(selectedBarberFilter))
+        : null;
+
     onAddManual({
       clientName: clientLabel,
       clientPhone: quickPhone.trim(),
       serviceId: isBreakBlock ? 'block' : matchedSvc?.id || quickServiceId,
       serviceName: isBreakBlock ? 'Horario Bloqueado' : quickServiceName,
       price: isBreakBlock ? 0 : matchedSvc?.price ?? 20,
-      barberId: barberId || 'any',
-      barberName,
+      barberId: selectedBarberObj?.id || barberId || 'any',
+      barberName: selectedBarberObj?.name || barberName,
       date: selectedDate,
       timeSlot: quickSlot,
       durationMinutes: Number(quickDuration) || 60,
@@ -565,6 +606,43 @@ export default function VisualAgendaTimeline({
             <RotateCcw size={13} />
             <span>Deshacer</span>
           </button>
+        </div>
+      )}
+
+      {/* Filtro Multi-Barbero (solo si la barbería tiene 2 o más barberos) */}
+      {shopBarbers.length > 1 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              soundFx.playClick();
+              setSelectedBarberFilter('all');
+            }}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border shrink-0 cursor-pointer transition-all ${
+              selectedBarberFilter === 'all'
+                ? 'bg-[#10B981] text-[#07090C] border-[#34D399]'
+                : 'bg-[#141820] text-[#D1D5DB] border-[#252A36] hover:border-[#10B981]/50'
+            }`}
+          >
+            Todos ({shopBarbers.length})
+          </button>
+          {shopBarbers.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              onClick={() => {
+                soundFx.playClick();
+                setSelectedBarberFilter(String(b.id));
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border shrink-0 cursor-pointer transition-all ${
+                String(selectedBarberFilter) === String(b.id)
+                  ? 'bg-[#10B981] text-[#07090C] border-[#34D399]'
+                  : 'bg-[#141820] text-[#D1D5DB] border-[#252A36] hover:border-[#10B981]/50'
+              }`}
+            >
+              {b.name}
+            </button>
+          ))}
         </div>
       )}
 

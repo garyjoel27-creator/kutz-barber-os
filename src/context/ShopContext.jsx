@@ -7,8 +7,6 @@ import {
   DEFAULT_SHOP_CONFIG,
   SHOP_REX_CONFIG,
   SHOP_JOSEH_CONFIG,
-  SHOP_CAMPODONICO_NAILS_CONFIG,
-  SHOP_SALON_ESTETICA_CONFIG,
   normalizeShopSlug,
   validateTenantConfig,
   resolveTenantSlug,
@@ -35,10 +33,6 @@ function getFallbackShopForSlug(slug, storage = null, stripPin = false) {
     base = { ...SHOP_REX_CONFIG };
   } else if (cleanSlug === SHOP_JOSEH_CONFIG.slug) {
     base = { ...SHOP_JOSEH_CONFIG };
-  } else if (cleanSlug === SHOP_CAMPODONICO_NAILS_CONFIG.slug || cleanSlug === 'campodonico-unas') {
-    base = { ...SHOP_CAMPODONICO_NAILS_CONFIG, slug: cleanSlug };
-  } else if (cleanSlug === SHOP_SALON_ESTETICA_CONFIG.slug || cleanSlug === 'salon-estetica') {
-    base = { ...SHOP_SALON_ESTETICA_CONFIG, slug: cleanSlug };
   } else if (cleanSlug === DEFAULT_SHOP_CONFIG.slug || cleanSlug === 'default') {
     base = { ...DEFAULT_SHOP_CONFIG };
   } else {
@@ -598,6 +592,64 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
     [activeShopSlug, resolvedPin, isPublicRoute, storage, customFetch]
   );
 
+  const toggleWalkInOpen = useCallback(() => {
+    const nextVal = !(activeShop?.walkInOpen !== false);
+    setActiveShop((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, walkInOpen: nextVal };
+      try {
+        storage.setItem(`kutz_${activeShopSlug}_config`, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+    if (!isPublicRoute && typeof dispatchBarberAction === 'function') {
+      dispatchBarberAction(
+        activeShopSlug,
+        'update_shop_schedule',
+        { walkInOpen: nextVal },
+        resolvedPin,
+        customFetch,
+        storage
+      ).catch(() => {});
+    }
+    return nextVal;
+  }, [activeShop?.walkInOpen, activeShopSlug, resolvedPin, isPublicRoute, storage, customFetch]);
+
+  const updateShopScheduleAndServices = useCallback(
+    async (patch = {}) => {
+      setActiveShop((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          ...(patch.schedule ? { schedule: patch.schedule } : {}),
+          ...(Array.isArray(patch.services) ? { services: patch.services } : {}),
+          ...(patch.walkInOpen !== undefined ? { walkInOpen: Boolean(patch.walkInOpen) } : {}),
+          updatedAt: Date.now()
+        };
+        try {
+          storage.setItem(`kutz_${activeShopSlug}_config`, JSON.stringify(updated));
+        } catch {
+          // ignore
+        }
+        return updated;
+      });
+      if (!isPublicRoute && typeof dispatchBarberAction === 'function') {
+        return await dispatchBarberAction(
+          activeShopSlug,
+          'update_shop_schedule',
+          patch,
+          resolvedPin,
+          customFetch,
+          storage
+        );
+      }
+      return { success: true };
+    },
+    [activeShopSlug, resolvedPin, isPublicRoute, storage, customFetch]
+  );
+
   const value = useMemo(() => ({
     activeShopSlug,
     activeShop,
@@ -623,7 +675,9 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
     verifyAndUnlockShopPin,
     forceSyncNow,
     activeThemeId,
-    setShopTheme
+    setShopTheme,
+    toggleWalkInOpen,
+    updateShopScheduleAndServices
   }), [
     activeShopSlug,
     activeShop,
@@ -648,7 +702,9 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
     verifyAndUnlockShopPin,
     forceSyncNow,
     activeThemeId,
-    setShopTheme
+    setShopTheme,
+    toggleWalkInOpen,
+    updateShopScheduleAndServices
   ]);
 
   return (

@@ -17,7 +17,6 @@ const SignaturePad = ({ onSave, onClear, existingSignature = null }) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    // Never wipe/reload canvas when parent echoes back our own captured stroke
     if (existingSignature && existingSignature === lastEmittedRef.current && initializedRef.current) {
       return;
     }
@@ -32,8 +31,8 @@ const SignaturePad = ({ onSave, onClear, existingSignature = null }) => {
       canvas.width = width * dpr;
       canvas.height = height * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.strokeStyle = '#201d1a';
-      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 2.4;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       initializedRef.current = true;
@@ -69,7 +68,7 @@ const SignaturePad = ({ onSave, onClear, existingSignature = null }) => {
     const scaleY = rect.height ? sizeRef.current.height / rect.height : 1;
     return {
       x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY
+      y: (e.clientY - rect.top) * scaleY,
     };
   };
 
@@ -137,7 +136,8 @@ const SignaturePad = ({ onSave, onClear, existingSignature = null }) => {
 
   return (
     <div className="space-y-3">
-      <div className="relative border-2 border-dashed border-[#ede5dc] rounded-2xl bg-[#faf8f5]/80 overflow-hidden touch-none hover:border-[#bfa181] transition-colors">
+      {/* Superficie blanca limpia para que la firma oscura siempre se vea nítida y sirva para imprimir en A4 */}
+      <div className="relative border-2 border-dashed border-[#10B981]/50 rounded-2xl bg-[#F8FAFC] overflow-hidden touch-none hover:border-[#10B981] transition-colors">
         <canvas
           ref={canvasRef}
           className="w-full h-40 cursor-crosshair block touch-none"
@@ -149,14 +149,14 @@ const SignaturePad = ({ onSave, onClear, existingSignature = null }) => {
         />
 
         {!hasDrawn && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-[#b8afa6] text-xs space-x-2">
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none text-[#64748B] text-sm font-medium space-x-2">
             <PenTool size={16} />
-            <span>Firma aquí con el dedo o stylus</span>
+            <span>Firma aquí con el dedo</span>
           </div>
         )}
 
-        <div className="absolute bottom-2 right-3 pointer-events-none text-[9px] uppercase tracking-widest text-[#c4af97] font-semibold">
-          Firma Biométrica Digital
+        <div className="absolute bottom-2 right-3 pointer-events-none text-xs text-[#64748B] font-semibold">
+          Firma digital RGPD
         </div>
       </div>
 
@@ -164,7 +164,7 @@ const SignaturePad = ({ onSave, onClear, existingSignature = null }) => {
         <button
           type="button"
           onClick={clearCanvas}
-          className="inline-flex items-center space-x-1.5 text-[#8f857d] hover:text-[#7a5d42] transition-colors px-3 py-1.5 rounded-lg border border-[#ede7e0] bg-white cursor-pointer"
+          className="inline-flex items-center space-x-1.5 text-[#D1D5DB] hover:text-white transition-colors px-3 py-2 rounded-xl border border-[#262B36] bg-[#1C2029] cursor-pointer"
         >
           <RotateCcw size={13} />
           <span>Borrar firma</span>
@@ -175,10 +175,10 @@ const SignaturePad = ({ onSave, onClear, existingSignature = null }) => {
             type="button"
             disabled={!hasDrawn}
             onClick={() => onSave(exportSignature())}
-            className="btn-author text-xs py-1.5 px-4 disabled:opacity-40 cursor-pointer inline-flex items-center space-x-1.5"
+            className="btn-author text-xs py-2 px-4 disabled:opacity-40 cursor-pointer inline-flex items-center space-x-1.5"
           >
             <Check size={14} />
-            <span>Confirmar Trazo</span>
+            <span>Confirmar trazo</span>
           </button>
         )}
       </div>

@@ -1,5 +1,5 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
-import { useNavigate, useOutletContext } from 'react-router-dom';
+import { useNavigate, useOutletContext, useLocation } from 'react-router-dom';
 import {
   Scissors,
   Tv,
@@ -16,7 +16,6 @@ import {
   UserCheck,
   X,
   ArrowRight,
-  Sparkles,
   UserPlus,
   QrCode,
   Calendar,
@@ -26,6 +25,8 @@ import {
   Banknote,
   ShoppingBag,
   Star,
+  Ticket,
+  Trash2,
 } from 'lucide-react';
 import { useClients, getFadeAlert } from '../context/ClientContext';
 import { useShop } from '../context/ShopContext';
@@ -40,21 +41,18 @@ import {
   buildCustomerPortalUrl,
   buildWhatsAppUrl,
   getShopLocalDateTime,
-  getShopVertical,
-  isFemaleVertical,
+  resolveServicePrice,
 } from '../lib/shopUtils';
+import { getClientPortrait } from '../lib/imageUtils';
 import VisualAgendaTimeline from '../components/VisualAgendaTimeline';
 import { soundFx } from '../lib/soundFx';
-import { Trash2 } from 'lucide-react';
 
 const QUICK_SERVICES = [
-  'Skin Fade (25€)',
-  'Fade + Barba (32€)',
+  'Skin Fade (20€)',
+  'Corte y Barba (30€)',
   'Solo Barba (15€)',
-  'Corte Clásico (20€)',
+  'Corte Clásico (18€)',
 ];
-
-const BARBERS_LIST = ['Cualquiera', 'Rex', 'Kiko', 'Nico'];
 
 const DAY_LABELS_ORDER = [
   { dow: 1, name: 'Lunes', short: 'L' },
@@ -78,15 +76,18 @@ function buildChairsForShop(shop, slug) {
     return [
       {
         id: 'SILLÓN 1',
+        barberId: 'rex',
         barber: 'REX',
         specialty: 'Degradados',
         status: 'CUTTING',
         clientId: '3',
         clientName: 'Álex Rivera',
         service: 'Skin Fade #000 + Navaja',
+        price: 18,
       },
       {
         id: 'SILLÓN 2',
+        barberId: 'kiko',
         barber: 'KIKO',
         specialty: 'Corte & Street',
         status: 'WALKIN',
@@ -96,79 +97,22 @@ function buildChairsForShop(shop, slug) {
       },
       {
         id: 'SILLÓN 3',
+        barberId: 'nico',
         barber: 'NICO',
         specialty: 'Barba & Tijera',
         status: 'BEARD',
         clientId: '2',
         clientName: 'Dani Morales',
         service: 'Low Taper + Ritual Toalla',
+        price: 20,
       },
     ];
   }
 
-  if (slug === 'campodonico-nails' || slug === 'campodonico-unas') {
-    return [
-      {
-        id: 'MESA NAILS 1',
-        barberId: 'campodonico-nails-1',
-        barber: 'Especialista Nails (D’ Campodónico)',
-        specialty: 'Uñas Acrílicas & Manicura',
-        status: 'CUTTING',
-        clientId: '3',
-        clientName: 'Carla Mendoza',
-        service: 'Relleno acrílico (35€)',
-      },
-      {
-        id: 'CABINA SPA 2',
-        barberId: 'campodonico-spa-2',
-        barber: 'Especialista Pedicura & Cabina Facial',
-        specialty: 'Pedicura Completa & Higiene Facial',
-        status: 'WALKIN',
-        clientId: null,
-        clientName: '',
-        service: '',
-      },
-    ];
-  }
-
-  if (slug === 'peluqueria-estetica' || slug === 'salon-estetica') {
-    return [
-      {
-        id: 'TOCADOR 1',
-        barberId: 'estilista-color',
-        barber: 'Elena (Colorimetría & Balayage)',
-        specialty: 'Balayage, Babylights & Tinte Orgánico',
-        status: 'CUTTING',
-        clientId: '3',
-        clientName: 'Elena Lanzarote',
-        service: 'Mechas Balayage / Babylights + Matiz (85€)',
-      },
-      {
-        id: 'TOCADOR 2',
-        barberId: 'estilista-corte',
-        barber: 'Sofía (Corte, Brushing & Keratina)',
-        specialty: 'Corte, Brushing & Botox Capilar',
-        status: 'WALKIN',
-        clientId: null,
-        clientName: '',
-        service: '',
-      },
-      {
-        id: 'CABINA ESTÉTICA 3',
-        barberId: 'cabina-facial',
-        barber: 'Valeria (Cabina Facial & Corporal)',
-        specialty: 'Higiene Facial, Radiofrecuencia & Cejas',
-        status: 'BEARD',
-        clientId: '2',
-        clientName: 'Martina Estévez',
-        service: 'Higiene Facial Profunda + Ultrasonidos (45€)',
-      },
-    ];
-  }
-
-  const shopBarbers = Array.isArray(shop?.barbers) && shop.barbers.length > 0
-    ? shop.barbers
-    : [{ id: 'b1', name: 'Barbero Titular', specialty: 'Master Barber' }];
+  const shopBarbers =
+    Array.isArray(shop?.barbers) && shop.barbers.length > 0
+      ? shop.barbers
+      : [{ id: 'b1', name: 'Barbero Titular', specialty: 'Master Barber' }];
 
   return shopBarbers.map((b, idx) => ({
     id: b.chair || `SILLÓN ${idx + 1}`,
@@ -179,6 +123,8 @@ function buildChairsForShop(shop, slug) {
     clientId: null,
     clientName: '',
     service: '',
+    price: null,
+    appointmentId: null,
   }));
 }
 
@@ -210,6 +156,9 @@ const Dashboard = () => {
   const {
     clients,
     addClient,
+    quickAddSession,
+    consumeBonoSession,
+    recordCompletedVisit,
     importClientsBackup,
     businessMode,
     activeModeConfig,
@@ -225,24 +174,40 @@ const Dashboard = () => {
     lastSyncTime,
     needsPinSync,
     forceSyncNow,
-    updateShop,
+    updateShopScheduleAndServices,
   } = useShop();
   const shopPin = resolvedPin || activeShop?.pin || '';
 
   const navigate = useNavigate();
+  const location = useLocation();
   const outletCtx = useOutletContext() || {};
-  const { openKiosk, openNoShow, openReel, openQRPoster } = outletCtx;
+  const { openKiosk, openNoShow, openQRPoster } = outletCtx;
   const backupInputRef = useRef(null);
-
-  const activeVertical = getShopVertical(activeShop, activeShopSlug, businessMode);
-  const isFemale = isFemaleVertical(activeVertical);
 
   const [notice, setNotice] = useState('');
   const [isAddingWalkIn, setIsAddingWalkIn] = useState(false);
+  const [quickCreateAptTick, setQuickCreateAptTick] = useState(0);
   const [pickingForChairId, setPickingForChairId] = useState(null);
   const [quickClientName, setQuickClientName] = useState('');
+  const [cashierPeriod, setCashierPeriod] = useState('today'); // 'today' | 'week' | 'month'
+  const [followUpPrompt, setFollowUpPrompt] = useState(null);
 
-  // Dynamic services & barbers for the active shop (e.g. José's 16 official services & 1 barber, or any future shop)
+  // Trigger rápido desde el botón móvil "+ Nuevo" (/?quick=walkin | /?quick=appointment)
+  useEffect(() => {
+    const params = new URLSearchParams(location.search || '');
+    const quick = params.get('quick');
+    if (quick === 'walkin') {
+      setIsAddingWalkIn(true);
+      params.delete('quick');
+      navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : '' }, { replace: true });
+    } else if (quick === 'appointment') {
+      setAgendaViewMode('timeline');
+      setQuickCreateAptTick((t) => t + 1);
+      params.delete('quick');
+      navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : '' }, { replace: true });
+    }
+  }, [location.search, location.pathname, navigate]);
+
   const shopQuickServices = useMemo(() => {
     if (Array.isArray(activeShop?.services) && activeShop.services.length > 0) {
       return activeShop.services.slice(0, 6).map(
@@ -259,7 +224,7 @@ const Dashboard = () => {
       }
       return ['Cualquiera', ...activeShop.barbers.map((b) => b.name)];
     }
-    return BARBERS_LIST;
+    return ['Barbero Titular'];
   }, [activeShop?.barbers]);
 
   const [walkInForm, setWalkInForm] = useState(() => ({
@@ -329,26 +294,14 @@ const Dashboard = () => {
     } catch {
       // fallback
     }
-    if (slug === 'campodonico-nails' || slug === 'campodonico-unas') {
-      return [
-        { id: 'sn-1', barber: 'Especialista Nails (D’ Campodónico)', clientName: 'Valeria B.', service: 'Uñas acrílicas Talla M/L', amount: 50, productAmount: 12, method: 'bizum', time: '10:30' },
-        { id: 'sn-2', barber: 'Especialista Pedicura & Cabina Facial', clientName: 'Lucía P.', service: 'Pedicura completa & Spa', amount: 30, productAmount: 0, method: 'cash', time: '11:30' },
-        { id: 'sn-3', barber: 'Especialista Nails (D’ Campodónico)', clientName: 'Nerea M.', service: 'Relleno acrílico', amount: 35, productAmount: 0, method: 'bizum', time: '12:45' },
-      ];
-    }
-    if (slug === 'peluqueria-estetica' || slug === 'salon-estetica') {
-      return [
-        { id: 'spe-1', barber: 'Elena (Colorimetría & Balayage)', clientName: 'Sofía C.', service: 'Color / Tinte de Raíz Orgánico', amount: 38, productAmount: 15, method: 'bizum', time: '10:00' },
-        { id: 'spe-2', barber: 'Valeria (Cabina Facial & Corporal)', clientName: 'Martina E.', service: 'Higiene Facial Profunda + Ultrasonidos', amount: 45, productAmount: 0, method: 'cash', time: '11:15' },
-        { id: 'spe-3', barber: 'Sofía (Corte, Brushing & Keratina)', clientName: 'Paula R.', service: 'Corte y Peinado / Brushing', amount: 32, productAmount: 15, method: 'bizum', time: '12:30' },
-      ];
-    }
     if (slug !== DEFAULT_SHOP_SLUG) return [];
+    const todayIso = getShopLocalDateTime(activeShop, new Date()).isoDate;
+    const nowMs = Date.now();
     return [
-      { id: 's-1', barber: 'REX', clientName: 'Carlos M.', service: 'Skin Fade #000', amount: 25, productAmount: 12, method: 'cash', time: '10:30' },
-      { id: 's-2', barber: 'KIKO', clientName: 'Jorge L.', service: 'Fade + Barba', amount: 32, productAmount: 0, method: 'bizum', time: '11:15' },
-      { id: 's-3', barber: 'REX', clientName: 'Mateo V.', service: 'Skin Fade #000', amount: 25, productAmount: 0, method: 'bizum', time: '12:00' },
-      { id: 's-4', barber: 'NICO', clientName: 'Pedro S.', service: 'Corte Clásico', amount: 20, productAmount: 12, method: 'cash', time: '12:45' },
+      { id: 's-1', barber: 'REX', clientName: 'Carlos M.', service: 'Skin Fade #000 + Navaja', amount: 18, productAmount: 12, method: 'cash', time: '10:30', dateIso: todayIso, timestamp: nowMs - 7200000 },
+      { id: 's-2', barber: 'KIKO', clientName: 'Jorge L.', service: 'Full Combo (Corte + Barba)', amount: 30, productAmount: 0, method: 'bizum', time: '11:15', dateIso: todayIso, timestamp: nowMs - 5400000 },
+      { id: 's-3', barber: 'REX', clientName: 'Mateo V.', service: 'Skin Fade #000 + Navaja', amount: 18, productAmount: 0, method: 'bizum', time: '12:00', dateIso: todayIso, timestamp: nowMs - 3600000 },
+      { id: 's-4', barber: 'NICO', clientName: 'Pedro S.', service: 'Low Taper + Ritual Toalla', amount: 20, productAmount: 12, method: 'cash', time: '12:45', dateIso: todayIso, timestamp: nowMs - 1800000 },
     ];
   };
 
@@ -456,14 +409,15 @@ const Dashboard = () => {
     const nextConfig = { ...activeShop, schedule: updatedSchedule };
     saveLocalShopState(activeShopSlug, { ...state, config: nextConfig });
 
-    await dispatchBarberAction(
-      activeShopSlug,
-      'update_shop_schedule',
-      { schedule: updatedSchedule },
-      shopPin
-    );
-    if (updateShop) {
-      await updateShop(activeShopSlug, { schedule: updatedSchedule }).catch(() => {});
+    if (updateShopScheduleAndServices) {
+      await updateShopScheduleAndServices({ schedule: updatedSchedule });
+    } else {
+      await dispatchBarberAction(
+        activeShopSlug,
+        'update_shop_schedule',
+        { schedule: updatedSchedule },
+        shopPin
+      );
     }
     setIsScheduleEditorOpen(false);
     showToast('✓ Horario de apertura actualizado para la agenda y el QR');
@@ -471,36 +425,69 @@ const Dashboard = () => {
 
   const showToast = (msg) => {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 3200);
+    setTimeout(() => setNotice(''), 3400);
   };
 
-  // Terminar el corte actual, registrar cobro/comisión y dejar el sillón libre en 1 toque
-  const handleFinishChair = (chairId, paymentMethod = 'cash') => {
+  // Terminar sillón: precio real del catálogo o Bono VIP + guarda visita en ficha + completa cita + ofrece repaso en 2–3 semanas
+  const handleFinishChair = (chairId, paymentMethod = 'cash', bonoId = null) => {
     soundFx.playClick();
     soundFx.triggerHaptic(15);
 
     const targetChair = chairs.find((c) => c.id === chairId);
     if (targetChair && targetChair.status !== 'WALKIN') {
-      const priceMatch = String(targetChair.service || '').match(/(\d+)\s*€/);
-      const basePrice = priceMatch
-        ? Number(priceMatch[1])
-        : String(targetChair.service || '').toLowerCase().includes('combo') ||
-          String(targetChair.service || '').toLowerCase().includes('barba')
-        ? 28
-        : 22;
+      const matched = clients.find(
+        (c) =>
+          (targetChair.clientId && String(c.id) === String(targetChair.clientId)) ||
+          String(c.name || '').toLowerCase().trim() === String(targetChair.clientName || '').toLowerCase().trim()
+      );
+
+      const resolvedServicePrice = resolveServicePrice(
+        targetChair.service,
+        activeShop?.services || [],
+        targetChair.price
+      );
+
+      let usedBono = false;
+      if (paymentMethod === 'bono' && matched && bonoId && consumeBonoSession) {
+        const consumed = consumeBonoSession(
+          matched.id,
+          bonoId,
+          `Cerrado en ${chairId} (${targetChair.service || 'Corte'})`
+        );
+        if (consumed) {
+          usedBono = true;
+        }
+      }
+
+      if (!usedBono && matched && quickAddSession) {
+        quickAddSession(matched.id, {
+          name: targetChair.service || 'Corte en sillón',
+          formula: matched.treatments?.[0]?.formula || matched.treatment || '',
+          barber: targetChair.barber || activeShop?.barbers?.[0]?.name || 'Barbero',
+          notes: `Servicio completado en ${chairId}`,
+        });
+      }
+      if (matched && recordCompletedVisit) {
+        recordCompletedVisit(matched.id);
+      }
+
+      const basePrice = usedBono ? 0 : resolvedServicePrice;
       const hasProduct = Boolean(chairProductAddon[chairId]);
       const productPrice = hasProduct ? 12 : 0;
+      const finishedAt = Date.now();
+      const todayIso = getShopLocalDateTime(activeShop, new Date(finishedAt)).isoDate;
 
       const newSale = {
-        id: `sale-${Date.now()}`,
-        barber: targetChair.barber || 'REX',
+        id: `sale-${finishedAt}`,
+        barber: targetChair.barber || activeShop?.barbers?.[0]?.name || 'Barbero',
         clientName: targetChair.clientName || 'Cliente',
-        service: targetChair.service || 'Skin Fade',
+        service: targetChair.service || activeShop?.services?.[0]?.name || 'Corte',
         amount: basePrice,
         productAmount: productPrice,
-        method: paymentMethod,
-        timestamp: Date.now(),
-        time: new Date().toLocaleTimeString('es-ES', {
+        method: usedBono ? 'bono' : paymentMethod,
+        dateIso: todayIso,
+        timestamp: finishedAt,
+        time: new Date(finishedAt).toLocaleTimeString('es-ES', {
           hour: '2-digit',
           minute: '2-digit',
         }),
@@ -509,38 +496,60 @@ const Dashboard = () => {
       setDailySales((prev) => {
         const next = [newSale, ...prev];
         try {
-          localStorage.setItem(
-            `kutz_${activeShopSlug}_daily_sales_v2`,
-            JSON.stringify(next)
-          );
+          localStorage.setItem(`kutz_${activeShopSlug}_daily_sales_v2`, JSON.stringify(next));
         } catch {
           // ignore
         }
         return next;
       });
 
+      dispatchBarberAction(activeShopSlug, 'record_sale', { sale: newSale }, shopPin).catch(() => {});
+
+      if (targetChair.appointmentId) {
+        setQrAppointments((prev) =>
+          prev.map((a) =>
+            String(a.id) === String(targetChair.appointmentId)
+              ? { ...a, status: 'completed', completedAt: finishedAt }
+              : a
+          )
+        );
+      }
+
       dispatchBarberAction(
         activeShopSlug,
-        'record_sale',
-        { sale: newSale },
+        'finish',
+        {
+          chairId,
+          clientId: matched?.id || null,
+          appointmentId: targetChair.appointmentId || null,
+          serviceName: targetChair.service || 'Corte en sillón',
+        },
         shopPin
       ).catch(() => {});
 
       setChairProductAddon((prev) => ({ ...prev, [chairId]: false }));
       const totalCharged = basePrice + productPrice;
-      const methodLabel =
-        paymentMethod === 'bizum' ? '📱 Bizum/Tarjeta' : '💵 Efectivo';
+      const methodLabel = usedBono
+        ? 'Bono VIP descontado'
+        : paymentMethod === 'bizum'
+        ? 'Bizum/Tarjeta'
+        : 'Efectivo';
       showToast(
-        `✓ Cobrado ${totalCharged}€ (${methodLabel}) · Sumado a ${targetChair.barber} (Reseña programada en 30 min)`
+        usedBono
+          ? `✓ Bono VIP descontado (${productPrice ? `+${productPrice}€ producto · ` : ''}${targetChair.clientName})`
+          : `✓ Cobrado ${totalCharged}€ (${methodLabel}) · Visita guardada en ficha`
       );
 
-      // Programar recordatorio automático de reseña Google a los 30 minutos del corte
-      const matched = clients.find(
-        (c) =>
-          String(c.id) === String(targetChair.clientId) ||
-          String(c.name || '').toLowerCase() === String(targetChair.clientName || '').toLowerCase()
-      );
-      const finishedAt = Date.now();
+      // Ofrecer repaso en 2–3 semanas en 1 toque
+      setFollowUpPrompt({
+        clientName: targetChair.clientName || 'Cliente',
+        phone: matched?.phone || '',
+        service: targetChair.service || activeShop?.services?.[0]?.name || 'Corte',
+        price: resolvedServicePrice,
+        barberId: targetChair.barberId || activeShop?.barbers?.[0]?.id || 'any',
+        barberName: targetChair.barber || activeShop?.barbers?.[0]?.name || 'Barbero',
+      });
+
       const reviewEntry = {
         id: `rev-${finishedAt}`,
         clientName: targetChair.clientName || 'Cliente',
@@ -553,17 +562,14 @@ const Dashboard = () => {
       setReviewQueue((prev) => {
         const next = [reviewEntry, ...prev].slice(0, 12);
         try {
-          localStorage.setItem(
-            `kutz_${activeShopSlug}_review_queue_v2`,
-            JSON.stringify(next)
-          );
+          localStorage.setItem(`kutz_${activeShopSlug}_review_queue_v2`, JSON.stringify(next));
         } catch {
           // ignore
         }
         return next;
       });
     } else {
-      showToast(`✓ Corte terminado. ${chairId} libre y listo.`);
+      showToast(`✓ Corte terminado. ${chairId} libre.`);
     }
 
     setChairs((prev) =>
@@ -575,11 +581,43 @@ const Dashboard = () => {
               clientId: null,
               clientName: '',
               service: '',
+              price: null,
+              appointmentId: null,
             }
           : ch
       )
     );
     setCompletedToday((c) => c + 1);
+  };
+
+  // Reservar repaso en 2 o 3 semanas en 1 toque desde el banner post-corte
+  const handleQuickFollowUpBooking = async (daysAhead = 14) => {
+    if (!followUpPrompt) return;
+    soundFx.playClick();
+    const localNow = getShopLocalDateTime(activeShop, new Date());
+    const [y, m, d] = localNow.isoDate.split('-').map(Number);
+    const targetDt = new Date(y, m - 1, d + daysAhead, 12, 0, 0);
+    // Si cae en domingo y la barbería no abre domingos, mover a lunes
+    const workDays = activeShop?.schedule?.workDays || [1, 2, 3, 4, 5, 6];
+    if (!workDays.includes(targetDt.getDay())) {
+      targetDt.setDate(targetDt.getDate() + 1);
+    }
+    const iso = `${targetDt.getFullYear()}-${String(targetDt.getMonth() + 1).padStart(2, '0')}-${String(targetDt.getDate()).padStart(2, '0')}`;
+    const defaultOpen = activeShop?.schedule?.openTime || '10:00';
+    await handleAddManualAppointment({
+      clientName: followUpPrompt.clientName,
+      clientPhone: followUpPrompt.phone,
+      serviceName: followUpPrompt.service,
+      price: followUpPrompt.price,
+      barberId: followUpPrompt.barberId,
+      barberName: followUpPrompt.barberName,
+      date: iso,
+      timeSlot: defaultOpen,
+      durationMinutes: Number(activeShop?.schedule?.slotMinutes || 60),
+      status: 'confirmed',
+    });
+    setFollowUpPrompt(null);
+    showToast(`📅 Repaso de ${followUpPrompt.clientName} guardado para el ${iso}`);
   };
 
   // Alternar entre Cortando y Barba si está ocupado
@@ -756,7 +794,28 @@ const Dashboard = () => {
   const freeChairExists = chairs.some((c) => c.status === 'WALKIN');
   const signedConsents = clients.filter((c) => c.consent?.signed).length;
 
-  // Cálculos automáticos de Caja Diaria y Comisiones de Barberos (derivados de activeShop.barbers)
+  // Filtrar ventas de caja por periodo real: Hoy (por defecto) / Semana / Mes
+  const filteredSales = useMemo(() => {
+    const localNow = getShopLocalDateTime(activeShop, new Date());
+    const todayIso = localNow.isoDate;
+    const nowMs = Date.now();
+    const weekAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const monthPrefix = todayIso.slice(0, 7); // YYYY-MM
+
+    return dailySales.filter((s) => {
+      const saleIso =
+        s.dateIso ||
+        (s.timestamp ? getShopLocalDateTime(activeShop, new Date(Number(s.timestamp))).isoDate : todayIso);
+      if (cashierPeriod === 'today') return saleIso === todayIso;
+      if (cashierPeriod === 'week') {
+        if (s.timestamp) return Number(s.timestamp) >= weekAgoMs;
+        return saleIso === todayIso;
+      }
+      return saleIso.startsWith(monthPrefix);
+    });
+  }, [dailySales, cashierPeriod, activeShop]);
+
+  // Cálculos automáticos de Caja y Comisiones de Barberos (derivados de activeShop.barbers y periodo activo)
   const cashierSummary = useMemo(() => {
     let totalServices = 0;
     let totalProducts = 0;
@@ -764,11 +823,10 @@ const Dashboard = () => {
     let bizumTotal = 0;
     const byBarber = {};
 
-    const shopBarbers = Array.isArray(activeShop?.barbers) && activeShop.barbers.length > 0
-      ? activeShop.barbers
-      : activeShopSlug === DEFAULT_SHOP_SLUG
-      ? [{ name: 'REX' }, { name: 'KIKO' }, { name: 'NICO' }]
-      : [{ name: 'Barbero' }];
+    const shopBarbers =
+      Array.isArray(activeShop?.barbers) && activeShop.barbers.length > 0
+        ? activeShop.barbers
+        : [{ name: 'Barbero' }];
 
     shopBarbers.forEach((b) => {
       const key = String(b.name || 'Barbero').toUpperCase();
@@ -777,14 +835,14 @@ const Dashboard = () => {
 
     const defaultBarberKey = String(shopBarbers[0]?.name || 'BARBERO').toUpperCase();
 
-    dailySales.forEach((s) => {
+    filteredSales.forEach((s) => {
       const srvAmt = Number(s.amount) || 0;
       const prdAmt = Number(s.productAmount) || 0;
       const lineTotal = srvAmt + prdAmt;
       totalServices += srvAmt;
       totalProducts += prdAmt;
       if (s.method === 'bizum') bizumTotal += lineTotal;
-      else cashTotal += lineTotal;
+      else if (s.method !== 'bono') cashTotal += lineTotal;
 
       const bKey = String(s.barber || defaultBarberKey).toUpperCase();
       if (!byBarber[bKey]) {
@@ -798,7 +856,6 @@ const Dashboard = () => {
     const grandTotal = totalServices + totalProducts;
     const barberRows = Object.entries(byBarber).map(([name, data]) => {
       const barberCutShare = Math.round((data.servicesRev * commissionRate) / 100);
-      // 20% extra de comisión por bote de polvo/cera vendido
       const barberProductBonus = Math.round(data.productsRev * 0.2);
       const barberPayout = barberCutShare + barberProductBonus;
       const shopNet = data.servicesRev + data.productsRev - barberPayout;
@@ -823,8 +880,9 @@ const Dashboard = () => {
       barberRows,
       totalBarberPayouts,
       totalShopNet,
+      salesCount: filteredSales.length,
     };
-  }, [dailySales, commissionRate, activeShop?.barbers, activeShopSlug]);
+  }, [filteredSales, commissionRate, activeShop?.barbers]);
 
   // Clientes que llevan +15 días sin venir (para avisar hoy en 1 toque)
   const retouchClients = useMemo(() => {
@@ -897,108 +955,6 @@ const Dashboard = () => {
           status: 'pending',
           createdAt: now,
           holdExpiresAt: calculateHoldExpiration(now, 10),
-        },
-      ];
-      saveLocalShopState(activeShopSlug, { ...state, appointments: list });
-      try {
-        window.localStorage.setItem(demoSeededKey, '1');
-      } catch {
-        // ignore
-      }
-    } else if (
-      (activeShopSlug === 'campodonico-nails' || activeShopSlug === 'campodonico-unas') &&
-      list.length === 0 &&
-      !isSeeded
-    ) {
-      const now = Date.now();
-      list = [
-        {
-          id: `apt-demo-nails-1-${now}`,
-          shopSlug: activeShopSlug,
-          type: 'appointment',
-          clientName: 'Valeria Betancor',
-          clientPhone: '+34 638 877 945',
-          barberId: 'campodonico-nails-1',
-          barberName: 'Especialista Nails (D’ Campodónico)',
-          serviceId: 'cn3',
-          serviceName: 'Relleno acrílico',
-          durationMinutes: 75,
-          price: 35,
-          date: todayIso,
-          timeSlot: '16:30',
-          indicativeStyle: 'Lo mismo de siempre (Almendra Baby Boomer)',
-          status: 'pending',
-          createdAt: now,
-          holdExpiresAt: calculateHoldExpiration(now, 10),
-        },
-        {
-          id: `apt-demo-nails-2-${now + 1}`,
-          shopSlug: activeShopSlug,
-          type: 'appointment',
-          clientName: 'Lucía Perdomo',
-          clientPhone: '+34 628 441 122',
-          barberId: 'campodonico-spa-2',
-          barberName: 'Especialista Pedicura & Cabina Facial',
-          serviceId: 'cn6',
-          serviceName: 'Pedicura completa & Spa',
-          durationMinutes: 60,
-          price: 30,
-          date: todayIso,
-          timeSlot: '17:30',
-          indicativeStyle: 'Pedicura Spa + Rojo Cereza',
-          status: 'confirmed',
-          createdAt: now,
-        },
-      ];
-      saveLocalShopState(activeShopSlug, { ...state, appointments: list });
-      try {
-        window.localStorage.setItem(demoSeededKey, '1');
-      } catch {
-        // ignore
-      }
-    } else if (
-      (activeShopSlug === 'peluqueria-estetica' || activeShopSlug === 'salon-estetica') &&
-      list.length === 0 &&
-      !isSeeded
-    ) {
-      const now = Date.now();
-      list = [
-        {
-          id: `apt-demo-pe-1-${now}`,
-          shopSlug: activeShopSlug,
-          type: 'appointment',
-          clientName: 'Sofía Cabrera',
-          clientPhone: '+34 638 877 945',
-          barberId: 'estilista-color',
-          barberName: 'Elena (Colorimetría & Balayage)',
-          serviceId: 'pe2',
-          serviceName: 'Color / Tinte de Raíz Orgánico',
-          durationMinutes: 75,
-          price: 38,
-          date: todayIso,
-          timeSlot: '16:00',
-          indicativeStyle: 'Retoque de raíz orgánica 6.0 + 6.1',
-          status: 'pending',
-          createdAt: now,
-          holdExpiresAt: calculateHoldExpiration(now, 10),
-        },
-        {
-          id: `apt-demo-pe-2-${now + 1}`,
-          shopSlug: activeShopSlug,
-          type: 'appointment',
-          clientName: 'Martina Estévez',
-          clientPhone: '+34 645 991 200',
-          barberId: 'cabina-facial',
-          barberName: 'Valeria (Cabina Facial & Corporal)',
-          serviceId: 'pe6',
-          serviceName: 'Radiofrecuencia / Rejuvenecimiento Facial',
-          durationMinutes: 60,
-          price: 50,
-          date: todayIso,
-          timeSlot: '17:30',
-          indicativeStyle: 'Radiofrecuencia Facial + Ácido Hialurónico',
-          status: 'confirmed',
-          createdAt: now,
         },
       ];
       saveLocalShopState(activeShopSlug, { ...state, appointments: list });
@@ -1214,14 +1170,15 @@ const Dashboard = () => {
     const state = loadLocalShopState(activeShopSlug);
     const nextConfig = { ...activeShop, services: updatedServices };
     saveLocalShopState(activeShopSlug, { ...state, config: nextConfig });
-    await dispatchBarberAction(
-      activeShopSlug,
-      'update_shop_schedule',
-      { services: updatedServices },
-      shopPin
-    );
-    if (updateShop) {
-      await updateShop(activeShopSlug, { services: updatedServices }).catch(() => {});
+    if (updateShopScheduleAndServices) {
+      await updateShopScheduleAndServices({ services: updatedServices });
+    } else {
+      await dispatchBarberAction(
+        activeShopSlug,
+        'update_shop_schedule',
+        { services: updatedServices },
+        shopPin
+      );
     }
     showToast('⏱ Duración del servicio actualizada en la agenda');
   };
@@ -1327,6 +1284,8 @@ const Dashboard = () => {
               clientId: apt.matchedClient?.id || null,
               clientName: apt.clientName,
               service: apt.serviceName || 'Skin Fade',
+              price: apt.price ?? null,
+              appointmentId: apt.id,
             }
           : ch
       )
@@ -1367,51 +1326,25 @@ const Dashboard = () => {
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* CABECERA CAÑERA & DIRECTA                                             */}
-      {/* ===================================================================== */}
-      <header
-        className={`luxury-card p-5 border-l-4 ${
-          isFemale ? 'border-l-[#EC4899]' : 'border-l-[#10B981]'
-        } flex flex-col md:flex-row md:items-center justify-between gap-4`}
-      >
+      {/* CABECERA DIRECTA & LIMPIA */}
+      <header className="luxury-card p-5 border-l-4 border-l-[#10B981] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1.5">
           <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
             <span className="relative flex h-2.5 w-2.5">
-              <span
-                className={`animate-ping absolute inline-flex h-full w-full rounded-full ${
-                  isFemale ? 'bg-[#EC4899]' : 'bg-[#10B981]'
-                } opacity-75`}
-              ></span>
-              <span
-                className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                  isFemale ? 'bg-[#EC4899]' : 'bg-[#10B981]'
-                }`}
-              ></span>
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#10B981]"></span>
             </span>
-            <h1 className="text-2xl sm:text-3xl font-serif font-black text-white tracking-tight uppercase">
-              {activeVertical === 'nails'
-                ? 'Salón Hoy · Uñas & Manicura'
-                : activeVertical === 'peluqueria'
-                ? 'Salón Hoy · Peluquería & Estética'
-                : 'Salón Hoy'}
+            <h1 className="text-2xl sm:text-3xl font-serif font-bold text-white tracking-tight">
+              Salón Hoy
             </h1>
           </div>
 
-          <div className="flex items-center flex-wrap gap-2 text-xs">
-            <span
-              className={`px-2.5 py-1 rounded-lg bg-[#1B202B] border border-[#262C3A] ${
-                isFemale ? 'text-[#F9A8D4]' : 'text-[#34D399]'
-              } font-bold`}
-            >
-              {activeVertical === 'nails'
-                ? `💅 ${busyChairsCount}/${chairs.length} Mesas/Cabinas ocupadas`
-                : activeVertical === 'peluqueria'
-                ? `💇‍♀️ ${busyChairsCount}/${chairs.length} Tocadores/Cabinas ocupados`
-                : `✂️ ${busyChairsCount}/${chairs.length} Sillones ocupados`}
+          <div className="flex items-center flex-wrap gap-2 text-xs tabular-nums">
+            <span className="px-2.5 py-1 rounded-lg bg-[#1B202B] border border-[#262C3A] text-[#34D399] font-semibold">
+              ✂️ {busyChairsCount}/{chairs.length} Sillones ocupados
             </span>
             <span
-              className={`px-2.5 py-1 rounded-lg border font-bold ${
+              className={`px-2.5 py-1 rounded-lg border font-semibold ${
                 walkInQueue.length > 0
                   ? 'bg-[#3B82F6]/20 border-[#3B82F6]/50 text-[#93C5FD]'
                   : 'bg-[#1B202B] border-[#262C3A] text-[#9CA3AF]'
@@ -1420,7 +1353,7 @@ const Dashboard = () => {
               ⏳ {walkInQueue.length} Esperando
             </span>
             <span className="px-2.5 py-1 rounded-lg bg-[#1B202B] border border-[#262C3A] text-[#E5E7EB] font-semibold">
-              ✅ {completedToday} {isFemale ? 'Servicios hoy' : 'Cortes hoy'}
+              ✅ {cashierSummary.salesCount} Cortes ({cashierPeriod === 'today' ? 'hoy' : cashierPeriod === 'week' ? '7d' : 'mes'})
             </span>
             <button
               type="button"
@@ -1428,15 +1361,11 @@ const Dashboard = () => {
                 soundFx.playClick();
                 setIsCashierOpen((v) => !v);
               }}
-              className={`px-2.5 py-1 rounded-lg ${
-                isFemale
-                  ? 'bg-[#EC4899]/20 hover:bg-[#EC4899] border border-[#EC4899]/50 text-[#F9A8D4] hover:text-white'
-                  : 'bg-[#10B981]/20 hover:bg-[#10B981] border border-[#10B981]/50 text-[#34D399] hover:text-[#07090C]'
-              } font-black transition-all cursor-pointer flex items-center gap-1`}
-              title="Abrir Caja de Hoy y Reparto de Comisiones"
+              className="px-2.5 py-1 rounded-lg bg-[#10B981]/20 hover:bg-[#10B981] border border-[#10B981]/50 text-[#34D399] hover:text-[#07090C] font-bold transition-all cursor-pointer flex items-center gap-1"
+              title="Abrir Caja y Reparto de Comisiones"
             >
               <Wallet size={13} />
-              <span>💰 Caja Hoy: {cashierSummary.grandTotal}€ (Comisiones)</span>
+              <span>Caja {cashierPeriod === 'today' ? 'Hoy' : cashierPeriod === 'week' ? 'Semana' : 'Mes'}: {cashierSummary.grandTotal}€</span>
             </button>
           </div>
         </div>
@@ -1449,7 +1378,7 @@ const Dashboard = () => {
               if (openQRPoster) openQRPoster();
               else navigate(`/r/${activeShopSlug}`);
             }}
-            className="px-3.5 py-2.5 rounded-xl bg-[#10B981]/15 hover:bg-[#10B981]/25 border border-[#10B981]/60 text-[#34D399] text-xs font-extrabold uppercase flex items-center space-x-2 cursor-pointer transition-all"
+            className="px-3.5 py-2.5 rounded-xl bg-[#10B981]/15 hover:bg-[#10B981]/25 border border-[#10B981]/60 text-[#34D399] text-xs font-bold flex items-center space-x-2 cursor-pointer transition-all"
             title="Ver cartel QR para que los clientes reserven con su móvil"
           >
             <QrCode size={16} />
@@ -1483,35 +1412,118 @@ const Dashboard = () => {
         </div>
       </header>
 
+      {/* BANNER 1-TOQUE POST-CORTE: ¿RESERVAR REPASO EN 2–3 SEMANAS? */}
+      {followUpPrompt && (
+        <div
+          data-testid="chair-followup-banner"
+          className="luxury-card p-4 border-2 border-[#10B981] bg-[#0F241D]/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#10B981] text-[#07090C] flex items-center justify-center shrink-0">
+              <Calendar size={19} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white truncate">
+                📅 ¿Reservar repaso a {followUpPrompt.clientName} en 2–3 semanas?
+              </p>
+              <p className="text-xs text-[#A7F3D0] truncate">
+                Visita guardada en su ficha · Asegura su próxima cita en 1 toque
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleQuickFollowUpBooking(14)}
+              className="px-3 py-2 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-bold cursor-pointer"
+            >
+              +2 semanas
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickFollowUpBooking(21)}
+              className="px-3 py-2 rounded-xl bg-[#141820] hover:bg-[#1B202B] border border-[#10B981]/50 text-[#34D399] text-xs font-bold cursor-pointer"
+            >
+              +3 semanas
+            </button>
+            {String(followUpPrompt.phone || '').replace(/\D/g, '').length >= 9 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const firstName = followUpPrompt.clientName.split(' ')[0];
+                  const portalUrl = buildCustomerPortalUrl('', activeShopSlug);
+                  const msg = `¡Gracias por pasar hoy por ${activeShop?.name || 'la barbería'}, ${firstName}! 💈 Cuando quieras dejar listo tu repaso en 2-3 semanas, reserva aquí en 10 seg 👉 ${portalUrl}`;
+                  window.open(buildWhatsAppUrl(followUpPrompt.phone, msg), '_blank', 'noopener,noreferrer');
+                  setFollowUpPrompt(null);
+                }}
+                className="px-3 py-2 rounded-xl bg-[#141820] border border-[#262C3A] text-white text-xs font-semibold cursor-pointer"
+              >
+                WhatsApp
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFollowUpPrompt(null)}
+              className="p-2 rounded-xl text-[#9CA3AF] hover:text-white cursor-pointer"
+              aria-label="Cerrar aviso"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ===================================================================== */}
-      {/* PANEL DE CAJA DIARIA Y REPARTO DE COMISIONES DE BARBEROS (1 TOQUE)    */}
+      {/* PANEL DE CAJA DIARIA / SEMANAL / MENSUAL Y COMISIONES                 */}
       {/* ===================================================================== */}
       {isCashierOpen && (
         <section className="luxury-card p-5 border-2 border-[#10B981] space-y-4 animate-in fade-in">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#252A36] pb-3">
             <div className="flex items-center space-x-2.5">
-              <div className="w-10 h-10 rounded-xl bg-[#10B981] text-[#07090C] flex items-center justify-center font-black shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#10B981] text-[#07090C] flex items-center justify-center font-bold shrink-0">
                 <Wallet size={20} />
               </div>
               <div>
-                <h2 className="text-base font-serif font-black uppercase text-white">
-                  Cierre de Caja y Comisiones del Equipo
+                <h2 className="text-base font-serif font-bold text-white">
+                  Caja y Comisiones del Equipo
                 </h2>
                 <p className="text-xs text-[#9CA3AF]">
-                  Calculado al segundo sin calculadora · Efectivo, Bizum y reparto por barbero
+                  Efectivo, Bizum y reparto por barbero filtrado por fecha
                 </p>
               </div>
             </div>
 
-            {/* Selector de porcentaje de comisión */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-bold text-[#9CA3AF] mr-1">
-                Reparto Barbero/Local:
-              </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Filtro de periodo: Hoy / Semana / Mes */}
+              <div className="inline-flex p-0.5 rounded-lg bg-[#0A0C0F] border border-[#252A36]">
+                {[
+                  { id: 'today', label: 'Hoy' },
+                  { id: 'week', label: 'Semana' },
+                  { id: 'month', label: 'Mes' },
+                ].map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      soundFx.playClick();
+                      setCashierPeriod(p.id);
+                    }}
+                    className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                      cashierPeriod === p.id
+                        ? 'bg-[#10B981] text-[#07090C]'
+                        : 'text-[#9CA3AF] hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
               {[
-                { rate: 50, label: '50% / 50%' },
-                { rate: 60, label: '60% / 40%' },
-                { rate: 40, label: '40% / 60%' },
+                { rate: 50, label: '50%' },
+                { rate: 60, label: '60%' },
+                { rate: 40, label: '40%' },
               ].map((opt) => (
                 <button
                   key={opt.rate}
@@ -1520,7 +1532,7 @@ const Dashboard = () => {
                     soundFx.playClick();
                     setCommissionRate(opt.rate);
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer transition-all ${
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer transition-all tabular-nums ${
                     commissionRate === opt.rate
                       ? 'bg-[#10B981] text-[#07090C] border-[#34D399]'
                       : 'bg-[#141820] text-[#D1D5DB] border-[#252A36]'
@@ -1532,17 +1544,16 @@ const Dashboard = () => {
               <button
                 type="button"
                 onClick={() => setIsCashierOpen(false)}
-                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer ml-1"
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
-            {/* Aviso legal VeriFactu permanente */}
           </div>
 
           <div
             data-testid="verifactu-shield-banner"
-            className="px-3.5 py-2.5 rounded-xl bg-[#F59E0B]/12 border border-[#F59E0B]/40 text-[#FDE68A] text-[11px] font-bold flex items-center gap-2"
+            className="px-3.5 py-2.5 rounded-xl bg-[#F59E0B]/12 border border-[#F59E0B]/40 text-[#FDE68A] text-xs font-semibold flex items-center gap-2"
           >
             <AlertTriangle size={14} className="text-[#F59E0B] shrink-0" />
             <span>
@@ -1550,85 +1561,75 @@ const Dashboard = () => {
             </span>
           </div>
 
-          {/* 4 Indicadores Clave del Bolsillo del Dueño */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {/* 4 Indicadores Clave con tabular-nums limpio */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
             <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#252A36]">
-              <span className="text-[11px] font-bold text-[#9CA3AF] uppercase block">
-                Total Caja Hoy
+              <span className="text-xs font-semibold text-[#9CA3AF] block">
+                Total ({cashierPeriod === 'today' ? 'Hoy' : cashierPeriod === 'week' ? 'Semana' : 'Mes'})
               </span>
-              <span className="text-2xl font-mono font-black text-white mt-0.5 block">
+              <span className="text-2xl font-bold text-white mt-0.5 block">
                 {cashierSummary.grandTotal}€
               </span>
-              <span className="text-[10px] text-[#34D399]">
-                🧴 Incluye {cashierSummary.totalProducts}€ en productos
+              <span className="text-xs text-[#34D399]">
+                Productos: {cashierSummary.totalProducts}€
               </span>
             </div>
 
             <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#252A36]">
-              <span className="text-[11px] font-bold text-[#9CA3AF] uppercase block">
-                💵 Efectivo / 📱 Bizum
+              <span className="text-xs font-semibold text-[#9CA3AF] block">
+                Efectivo / Bizum
               </span>
-              <span className="text-lg font-mono font-black text-white mt-1 block">
+              <span className="text-xl font-bold text-white mt-1 block">
                 {cashierSummary.cashTotal}€ / {cashierSummary.bizumTotal}€
               </span>
-              <span className="text-[10px] text-[#9CA3AF]">
-                Arqueo exacto de cajón
-              </span>
+              <span className="text-xs text-[#9CA3AF]">Arqueo interno</span>
             </div>
 
             <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#F59E0B]/40">
-              <span className="text-[11px] font-bold text-[#FCD34D] uppercase block">
-                A Pagar a Barberos ({commissionRate}%)
+              <span className="text-xs font-semibold text-[#FCD34D] block">
+                Comisión Barberos ({commissionRate}%)
               </span>
-              <span className="text-2xl font-mono font-black text-[#FBBF24] mt-0.5 block">
+              <span className="text-2xl font-bold text-[#FBBF24] mt-0.5 block">
                 {cashierSummary.totalBarberPayouts}€
               </span>
-              <span className="text-[10px] text-[#9CA3AF]">
-                +20% comisión productos
-              </span>
+              <span className="text-xs text-[#9CA3AF]">+20% productos</span>
             </div>
 
             <div className="p-3.5 rounded-xl bg-[#10B981]/15 border border-[#10B981]/60">
-              <span className="text-[11px] font-black text-[#34D399] uppercase block">
-                Beneficio Limpio Local
+              <span className="text-xs font-bold text-[#34D399] block">
+                Neto Local
               </span>
-              <span className="text-2xl font-mono font-black text-[#34D399] mt-0.5 block">
+              <span className="text-2xl font-bold text-[#34D399] mt-0.5 block">
                 {cashierSummary.totalShopNet}€
               </span>
-              <span className="text-[10px] text-white font-semibold">
-                Libre para la barbería hoy
+              <span className="text-xs text-white font-medium">
+                {cashierSummary.salesCount} servicios
               </span>
             </div>
           </div>
 
-          {/* Desglose Individual por Sillón / Barbero */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
             {cashierSummary.barberRows.map((row) => (
               <div
                 key={row.name}
                 className="p-3.5 rounded-xl bg-[#141820] border border-[#252A36] flex items-center justify-between"
               >
                 <div>
-                  <span className="text-sm font-serif font-black text-white uppercase block">
-                    ✂️ {row.name} ({row.cuts} cortes)
+                  <span className="text-sm font-serif font-bold text-white block">
+                    ✂️ {row.name} ({row.cuts})
                   </span>
                   <span className="text-xs text-[#9CA3AF]">
-                    Registrado (interno): <strong className="text-white">{row.totalGenerated}€</strong>
+                    Generado: <strong className="text-white">{row.totalGenerated}€</strong>
                   </span>
                 </div>
                 <div className="text-right">
-                  <span className="text-[10px] font-bold uppercase text-[#FCD34D] block">
-                    Su Comisión Hoy
-                  </span>
-                  <span className="text-base font-mono font-black text-[#34D399]">
-                    {row.barberPayout}€
-                  </span>
+                  <span className="text-xs font-semibold text-[#FCD34D] block">Comisión</span>
+                  <span className="text-base font-bold text-[#34D399]">{row.barberPayout}€</span>
                 </div>
               </div>
             ))}
           </div>
 
-          {/* Botón Enviar Resumen al Dueño por WhatsApp */}
           <div className="flex justify-end pt-1">
             <button
               type="button"
@@ -1640,11 +1641,9 @@ const Dashboard = () => {
                       `• ${r.name}: ${r.cuts} cortes (${r.totalGenerated}€) -> Comisión: ${r.barberPayout}€`
                   )
                   .join('\n');
-                const msg = `📊 *CIERRE DE CAJA KUTZ BARBER*\n💰 *Total Hoy:* ${cashierSummary.grandTotal}€ (💵 Efectivo: ${cashierSummary.cashTotal}€ | 📱 Bizum/Tarjeta: ${cashierSummary.bizumTotal}€)\n\n*Liquidación Barberos (${commissionRate}%):*\n${lines}\n\n✅ *Beneficio Limpio Barbería:* ${cashierSummary.totalShopNet}€`;
-                const phone = String(activeShop?.phone || '600123456').replace(
-                  /\D/g,
-                  ''
-                );
+                const periodLabel = cashierPeriod === 'today' ? 'HOY' : cashierPeriod === 'week' ? 'SEMANA' : 'MES';
+                const msg = `📊 *CAJA ${periodLabel} · ${activeShop?.name || 'KUTZ BARBER'}*\n💰 *Total:* ${cashierSummary.grandTotal}€ (💵 Efectivo: ${cashierSummary.cashTotal}€ | 📱 Bizum/Tarjeta: ${cashierSummary.bizumTotal}€)\n\n*Liquidación Barberos (${commissionRate}%):*\n${lines}\n\n✅ *Neto Barbería:* ${cashierSummary.totalShopNet}€`;
+                const phone = String(activeShop?.phone || '').replace(/\D/g, '');
                 const wa = phone.length === 9 ? `34${phone}` : phone;
                 window.open(
                   `https://wa.me/${wa}?text=${encodeURIComponent(msg)}`,
@@ -1652,15 +1651,13 @@ const Dashboard = () => {
                   'noopener,noreferrer'
                 );
               }}
-              className="px-4 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-black uppercase flex items-center gap-2 cursor-pointer shadow-md"
+              className="btn-author text-xs py-2.5 px-4 cursor-pointer"
             >
               <MessageSquare size={15} />
-              <span>📲 Enviar Cierre de Caja al Móvil del Dueño</span>
+              <span>Enviar cierre por WhatsApp</span>
             </button>
           </div>
         </section>
-
-
       )}
       <section className="luxury-card p-5 border border-[#10B981]/40 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#252A36] pb-3">
@@ -1973,6 +1970,7 @@ const Dashboard = () => {
             barberName={activeShop?.barbers?.[0]?.name || 'José'}
             schedule={activeShop?.schedule || {}}
             shop={activeShop}
+            quickCreateTrigger={quickCreateAptTick}
             onReschedule={handleRescheduleAppointment}
             onApprove={handleApproveAppointment}
             onSeat={handleSeatAppointmentInChair}
@@ -2086,15 +2084,11 @@ const Dashboard = () => {
                     {matched ? (
                       <div className="p-3 rounded-xl bg-[#0A0C0F] border border-[#252A36] space-y-2">
                         <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#9CA3AF]">
-                            {activeVertical === 'nails'
-                              ? 'Diseño habitual de uñas (Forma, Talla y Base):'
-                              : activeVertical === 'peluqueria'
-                              ? 'Fórmula exacta de colorimetría / cabina:'
-                              : 'Receta exacta de sus peines:'}
+                          <span className="text-xs font-semibold text-[#9CA3AF]">
+                            Receta exacta de sus peines:
                           </span>
                           {apt.activeBono && (
-                            <span className={`text-[10px] font-bold ${isFemale ? 'text-[#F9A8D4]' : 'text-[#34D399]'}`}>
+                            <span className="text-xs font-bold text-[#34D399] tabular-nums">
                               🎟️ Bono VIP ({apt.activeBono.usedSessions}/
                               {apt.activeBono.totalSessions})
                             </span>
@@ -2106,9 +2100,7 @@ const Dashboard = () => {
                             {apt.recipePills.map((step, idx) => (
                               <span
                                 key={idx}
-                                className={`px-2 py-0.5 rounded-md bg-[#141820] border ${
-                                  isFemale ? 'border-[#EC4899]/40' : 'border-[#10B981]/40'
-                                } text-[11px] font-mono font-bold text-white`}
+                                className="px-2 py-0.5 rounded-md bg-[#141820] border border-[#10B981]/40 text-xs font-mono font-bold text-white"
                               >
                                 {step}
                               </span>
@@ -2121,7 +2113,7 @@ const Dashboard = () => {
                         )}
 
                         {matched.notes && (
-                          <p className="text-[11px] text-[#FCD34D] flex items-center gap-1 pt-0.5">
+                          <p className="text-xs text-[#FCD34D] flex items-center gap-1 pt-0.5">
                             <AlertTriangle size={12} className="shrink-0" />
                             <span className="truncate">{matched.notes}</span>
                           </p>
@@ -2132,11 +2124,11 @@ const Dashboard = () => {
                         <span className="text-[#9CA3AF] font-semibold">
                           Preferencia pedida en el QR:{' '}
                         </span>
-                        <strong className={isFemale ? 'text-[#F9A8D4]' : 'text-[#34D399]'}>
-                          {apt.indicativeStyle || 'Servicio habitual'}
+                        <strong className="text-[#34D399]">
+                          {apt.indicativeStyle || 'Corte habitual'}
                         </strong>
-                        <span className="block text-[10px] text-[#9CA3AF] mt-1">
-                          Al aceptar, se creará su Tarjeta 3D automáticamente para guardar su fórmula hoy.
+                        <span className="block text-xs text-[#9CA3AF] mt-1">
+                          Al aceptar, se creará su ficha automáticamente para guardar su corte hoy.
                         </span>
                       </div>
                     )}
@@ -2397,26 +2389,14 @@ const Dashboard = () => {
       {/* ZONA PRINCIPAL: SILLONES EN DIRECTO + COLA DE ESPERA                  */}
       {/* ===================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* SILLONES / MESAS / TOCADORES DEL SALÓN (8 columnas) */}
+        {/* SILLONES DE LA BARBERÍA (8 columnas) */}
         <section className="lg:col-span-8 space-y-3">
           <div className="flex items-center justify-between px-1">
-            <h2 className="text-sm font-serif font-bold uppercase tracking-wider text-white flex items-center space-x-2">
-              {isFemale ? (
-                <Sparkles size={16} className="text-[#EC4899]" />
-              ) : (
-                <Scissors size={16} className="text-[#10B981]" />
-              )}
-              <span>
-                {activeVertical === 'nails'
-                  ? 'Tus Mesas & Cabinas Ahora'
-                  : activeVertical === 'peluqueria'
-                  ? 'Tus Tocadores & Cabinas Ahora'
-                  : 'Tus Sillones Ahora'}
-              </span>
+            <h2 className="text-sm font-serif font-bold text-white flex items-center space-x-2">
+              <Scissors size={16} className="text-[#10B981]" />
+              <span>Tus Sillones Ahora</span>
             </h2>
-            <span className="text-xs text-[#9CA3AF]">
-              Control directo en 1 toque
-            </span>
+            <span className="text-xs text-[#9CA3AF]">Control directo en 1 toque</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -2424,58 +2404,45 @@ const Dashboard = () => {
               const st = CHAIR_STATES[chair.status] || CHAIR_STATES.WALKIN;
               const isFree = chair.status === 'WALKIN';
               const isPickingThis = pickingForChairId === chair.id;
-              const statusDisplayLabel = isFree
-                ? 'LIBRE'
-                : activeVertical === 'nails'
-                ? chair.status === 'BEARD'
-                  ? 'PEDICURA & SPA'
-                  : 'UÑAS & MANICURA'
-                : activeVertical === 'peluqueria'
-                ? chair.status === 'BEARD'
-                  ? 'CABINA ESTÉTICA'
-                  : 'COLOR & PEINADO'
-                : st.label;
+              const statusDisplayLabel = isFree ? 'Libre' : st.label;
+              const chairClient = !isFree
+                ? clients.find(
+                    (c) =>
+                      (chair.clientId && String(c.id) === String(chair.clientId)) ||
+                      String(c.name || '').toLowerCase().trim() === String(chair.clientName || '').toLowerCase().trim()
+                  )
+                : null;
+              const chairActiveBono = chairClient?.bonos?.find(
+                (b) => (Number(b.totalSessions) || 0) - (Number(b.usedSessions) || 0) > 0
+              );
+              const estimatedPrice = !isFree
+                ? resolveServicePrice(chair.service, activeShop?.services || [], chair.price)
+                : 0;
 
               return (
                 <div
                   key={chair.id}
-                  className={`luxury-card p-5 flex flex-col justify-between border-t-4 min-h-[245px] ${
-                    !isFree && isFemale && chair.status === 'CUTTING'
-                      ? 'border-t-[#EC4899]'
-                      : st.borderTop
-                  }`}
+                  className={`luxury-card p-5 flex flex-col justify-between border-t-4 min-h-[250px] ${st.borderTop}`}
                 >
-                  {/* Cabecera del puesto */}
                   <div>
                     <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#252A36]">
                       <div>
-                        <span className="text-[11px] font-bold text-[#9CA3AF] uppercase block">
+                        <span className="text-xs font-semibold text-[#9CA3AF] block">
                           {chair.id} · {chair.specialty}
                         </span>
-                        <h3 className="text-lg font-serif font-black text-white uppercase leading-tight">
+                        <h3 className="text-lg font-serif font-bold text-white leading-tight">
                           {chair.barber}
                         </h3>
                       </div>
 
                       <span
-                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center space-x-1.5 shrink-0 ${
-                          !isFree && isFemale && chair.status === 'CUTTING'
-                            ? 'bg-[#EC4899]/20 text-[#F9A8D4] border-[#EC4899]/50'
-                            : st.badgeClass
-                        }`}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center space-x-1.5 shrink-0 ${st.badgeClass}`}
                       >
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            !isFree && isFemale && chair.status === 'CUTTING'
-                              ? 'bg-[#EC4899] animate-pulse'
-                              : st.dotClass
-                          }`}
-                        ></span>
+                        <span className={`w-2 h-2 rounded-full ${st.dotClass}`}></span>
                         <span>{statusDisplayLabel}</span>
                       </span>
                     </div>
 
-                    {/* Contenido según Libre u Ocupado */}
                     {isFree ? (
                       isPickingThis ? (
                         <div className="mt-3 space-y-2 animate-in fade-in">
@@ -2498,20 +2465,16 @@ const Dashboard = () => {
                               placeholder="Nombre rápido..."
                               value={quickClientName}
                               onChange={(e) => setQuickClientName(e.target.value)}
-                              className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#0A0C0F] border border-[#262C3A] rounded-lg text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#0A0C0F] border border-[#262C3A] rounded-lg text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
                             />
                             <button
                               type="button"
                               onClick={() => {
                                 if (quickClientName.trim()) {
-                                  handleManualSeat(chair.id, {
-                                    name: quickClientName.trim(),
-                                  });
+                                  handleManualSeat(chair.id, { name: quickClientName.trim() });
                                 }
                               }}
-                              className={`px-2.5 py-1.5 rounded-lg ${
-                                isFemale ? 'bg-[#EC4899] text-white' : 'bg-[#10B981] text-[#07090C]'
-                              } text-xs font-bold cursor-pointer shrink-0`}
+                              className="px-3 py-1.5 rounded-lg bg-[#10B981] text-[#07090C] text-xs font-bold cursor-pointer shrink-0"
                             >
                               Sentar
                             </button>
@@ -2523,7 +2486,7 @@ const Dashboard = () => {
                                 key={c.id}
                                 type="button"
                                 onClick={() => handleManualSeat(chair.id, c)}
-                                className="px-2 py-1 rounded-md bg-[#141820] hover:bg-[#10B981] hover:text-[#07090C] border border-[#262C3A] text-[11px] font-semibold text-[#E5E7EB] transition-colors cursor-pointer truncate max-w-full"
+                                className="px-2.5 py-1 rounded-md bg-[#141820] hover:bg-[#10B981] hover:text-[#07090C] border border-[#262C3A] text-xs font-semibold text-[#E5E7EB] transition-colors cursor-pointer truncate max-w-full"
                               >
                                 {c.name.split(' ')[0]}
                               </button>
@@ -2532,37 +2495,21 @@ const Dashboard = () => {
                         </div>
                       ) : (
                         <div className="mt-5 text-center space-y-1.5 py-2">
-                          <p className="text-sm font-bold text-[#93C5FD]">
-                            {activeVertical === 'nails'
-                              ? 'Mesa / Cabina disponible'
-                              : activeVertical === 'peluqueria'
-                              ? 'Tocador / Cabina disponible'
-                              : 'Sillón disponible'}
-                          </p>
-                          <p className="text-xs text-[#9CA3AF]">
-                            {isFemale
-                              ? 'Listo para la próxima clienta'
-                              : 'Listo para el próximo corte'}
-                          </p>
+                          <p className="text-sm font-bold text-[#93C5FD]">Sillón disponible</p>
+                          <p className="text-xs text-[#9CA3AF]">Listo para el próximo corte</p>
                         </div>
                       )
                     ) : (
                       <div className="mt-3.5 space-y-2">
                         <div>
-                          <span className="text-[11px] text-[#9CA3AF] block">
-                            {isFemale ? 'Atendiendo a:' : 'En el sillón:'}
-                          </span>
+                          <span className="text-xs text-[#9CA3AF] block">En el sillón:</span>
                           <p className="text-base font-serif font-bold text-white truncate">
                             {chair.clientName}
                           </p>
                         </div>
-                        <div
-                          className={`px-3 py-2 rounded-xl bg-[#0A0C0F]/90 border border-[#252A36] text-xs font-semibold ${
-                            isFemale ? 'text-[#F9A8D4]' : 'text-[#34D399]'
-                          } truncate`}
-                        >
-                          {activeVertical === 'nails' ? '💅 ' : activeVertical === 'peluqueria' ? '✨ ' : '✂️ '}
-                          {chair.service}
+                        <div className="px-3 py-2 rounded-xl bg-[#0A0C0F]/90 border border-[#252A36] text-xs font-semibold text-[#34D399] flex items-center justify-between gap-2">
+                          <span className="truncate">✂️ {chair.service}</span>
+                          <span className="font-bold text-white tabular-nums shrink-0">{estimatedPrice}€</span>
                         </div>
                       </div>
                     )}
@@ -2575,21 +2522,18 @@ const Dashboard = () => {
                         <button
                           type="button"
                           onClick={() => handleSeatNextInChair(chair.id)}
-                          className="w-full py-2.5 px-3 rounded-xl bg-[#3B82F6] hover:bg-[#60A5FA] text-[#07090C] text-xs font-black uppercase flex items-center justify-center space-x-1.5 transition-all cursor-pointer shadow-md"
+                          className="w-full py-2.5 px-3 rounded-xl bg-[#3B82F6] hover:bg-[#60A5FA] text-[#07090C] text-xs font-bold flex items-center justify-center space-x-1.5 transition-all cursor-pointer shadow-md"
                         >
                           <UserCheck size={15} />
                           <span>
                             {walkInQueue.length > 0
                               ? `Pasar a ${walkInQueue[0].name.split(' ')[0]}`
-                              : isFemale
-                              ? '+ Sentar clienta'
                               : '+ Sentar cliente'}
                           </span>
                         </button>
                       )
                     ) : (
                       <div className="space-y-2">
-                        {/* Venta cruzada en 1 toque */}
                         <button
                           type="button"
                           onClick={() => {
@@ -2599,7 +2543,7 @@ const Dashboard = () => {
                               [chair.id]: !prev[chair.id],
                             }));
                           }}
-                          className={`w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-between transition-all cursor-pointer ${
+                          className={`w-full py-1.5 px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-between transition-all cursor-pointer tabular-nums ${
                             chairProductAddon[chair.id]
                               ? 'bg-[#F59E0B]/20 border-[#F59E0B] text-[#FCD34D]'
                               : 'bg-[#141820] border-[#252A36] text-[#9CA3AF] hover:text-white'
@@ -2607,63 +2551,55 @@ const Dashboard = () => {
                         >
                           <span className="flex items-center gap-1">
                             <ShoppingBag size={12} />
-                            <span>
-                              {activeVertical === 'nails'
-                                ? '+ Aceite Cutículas / Crema Spa'
-                                : activeVertical === 'peluqueria'
-                                ? '+ Champú / Sérum Capilar'
-                                : '+ Polvo Mate / Cera'}
-                            </span>
+                            <span>+ Polvo Mate / Cera</span>
                           </span>
-                          <span className="font-mono font-black">
+                          <span className="font-bold">
                             {chairProductAddon[chair.id] ? '✓ +12€' : '+12€'}
                           </span>
                         </button>
 
-                        {/* Cobro y cierre en 1 toque: Efectivo o Bizum/Tarjeta */}
+                        {chairActiveBono && (
+                          <button
+                            type="button"
+                            onClick={() => handleFinishChair(chair.id, 'bono', chairActiveBono.id)}
+                            className="w-full py-2 px-2.5 rounded-xl bg-[#10B981]/20 hover:bg-[#10B981] border border-[#10B981]/60 text-[#34D399] hover:text-[#07090C] text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer tabular-nums"
+                          >
+                            <Ticket size={14} />
+                            <span>
+                              Descontar Bono ({chairActiveBono.totalSessions - chairActiveBono.usedSessions} libres)
+                            </span>
+                          </button>
+                        )}
+
                         <div className="grid grid-cols-2 gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleFinishChair(chair.id, 'cash')}
-                            className="btn-author !py-2.5 !px-2 text-[11px] cursor-pointer"
-                            title="Cobrar en efectivo, sumar comisión y liberar puesto"
+                            className="btn-author !py-2.5 !px-2 text-xs cursor-pointer"
+                            title="Cobrar en efectivo, guardar visita y liberar sillón"
                           >
                             <Banknote size={14} />
-                            <span>{isFemale ? 'Terminar servicio' : 'Terminar corte'}</span>
+                            <span>Efectivo</span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => handleFinishChair(chair.id, 'bizum')}
-                            className={`py-2.5 px-2 rounded-xl bg-[#141820] ${
-                              isFemale
-                                ? 'hover:bg-[#EC4899] text-[#F9A8D4] hover:text-white border border-[#EC4899]/50'
-                                : 'hover:bg-[#10B981] text-[#34D399] hover:text-[#07090C] border border-[#10B981]/50'
-                            } text-[11px] font-black uppercase flex items-center justify-center gap-1 transition-all cursor-pointer`}
-                            title="Cobrar por Bizum o Tarjeta, sumar comisión y liberar puesto"
+                            className="py-2.5 px-2 rounded-xl bg-[#141820] hover:bg-[#10B981] text-[#34D399] hover:text-[#07090C] border border-[#10B981]/50 text-xs font-bold flex items-center justify-center gap-1 transition-all cursor-pointer"
+                            title="Cobrar por Bizum o Tarjeta, guardar visita y liberar sillón"
                           >
                             <CreditCard size={14} />
-                            <span>📱 Bizum / Tarj.</span>
+                            <span>Bizum / Tarj.</span>
                           </button>
                         </div>
 
-                        <div className="flex items-center justify-between text-[11px] px-0.5">
+                        <div className="flex items-center justify-between text-xs px-0.5">
                           <button
                             type="button"
                             onClick={() => handleToggleChairType(chair.id)}
                             className="text-[#9CA3AF] hover:text-white cursor-pointer"
                           >
-                            {activeVertical === 'nails'
-                              ? chair.status === 'BEARD'
-                                ? 'Pasar a Manicura'
-                                : 'Cambiar a Pedicura/Spa'
-                              : activeVertical === 'peluqueria'
-                              ? chair.status === 'BEARD'
-                                ? 'Pasar a Color/Corte'
-                                : 'Cambiar a Cabina Facial'
-                              : chair.status === 'BEARD'
-                              ? 'Pasar a Corte'
-                              : 'Cambiar a Barba'}
+                            {chair.status === 'BEARD' ? 'Pasar a Corte' : 'Cambiar a Barba'}
                           </button>
 
                           {chair.clientId && (
@@ -2673,11 +2609,9 @@ const Dashboard = () => {
                                 soundFx.playClick();
                                 navigate(`/clients/${chair.clientId}`);
                               }}
-                              className={`${
-                                isFemale ? 'text-[#F9A8D4]' : 'text-[#34D399]'
-                              } hover:underline font-bold cursor-pointer`}
+                              className="text-[#34D399] hover:underline font-semibold cursor-pointer"
                             >
-                              Ver su ficha →
+                              Ver ficha →
                             </button>
                           )}
                         </div>
@@ -2868,57 +2802,60 @@ const Dashboard = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {showcaseClients.map(({ client, alert }) => (
-            <div
-              key={client.id}
-              className="luxury-card p-4 flex items-center justify-between gap-3"
-            >
+          {showcaseClients.map(({ client, alert }) => {
+            const portrait = getClientPortrait(client);
+            return (
               <div
-                onClick={() => {
-                  soundFx.playClick();
-                  navigate(`/clients/${client.id}`);
-                }}
-                className="flex items-center space-x-3 min-w-0 cursor-pointer group"
+                key={client.id}
+                className="luxury-card p-4 flex items-center justify-between gap-3"
               >
-                {client.avatar || client.photo ? (
-                  <img
-                    src={client.avatar || client.photo}
-                    alt={client.name}
-                    className="w-12 h-12 rounded-xl object-cover border border-[#10B981]/50 shrink-0 group-hover:scale-105 transition-transform"
-                  />
-                ) : (
-                  <div className="w-12 h-12 rounded-xl bg-[#141820] text-[#10B981] flex items-center justify-center font-bold shrink-0">
-                    {client.name?.slice(0, 2).toUpperCase()}
+                <div
+                  onClick={() => {
+                    soundFx.playClick();
+                    navigate(`/clients/${client.id}`);
+                  }}
+                  className="flex items-center space-x-3 min-w-0 cursor-pointer group"
+                >
+                  {portrait ? (
+                    <img
+                      src={portrait}
+                      alt={client.name}
+                      className="w-12 h-12 rounded-xl object-cover border border-[#10B981]/50 shrink-0 group-hover:scale-105 transition-transform"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-[#141820] text-[#10B981] flex items-center justify-center font-bold shrink-0">
+                      {client.name?.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-white truncate group-hover:text-[#34D399] transition-colors">
+                      {client.name}
+                    </h3>
+                    <span
+                      className={`text-xs font-semibold block truncate ${
+                        alert.alertLevel === 'urgent'
+                          ? 'text-[#FCA5A5]'
+                          : alert.alertLevel === 'warning'
+                          ? 'text-[#FCD34D]'
+                          : 'text-[#34D399]'
+                      }`}
+                    >
+                      {alert.label}
+                    </span>
                   </div>
-                )}
-
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-white truncate group-hover:text-[#34D399] transition-colors">
-                    {client.name}
-                  </h3>
-                  <span
-                    className={`text-[11px] font-semibold block truncate ${
-                      alert.alertLevel === 'urgent'
-                        ? 'text-[#FCA5A5]'
-                        : alert.alertLevel === 'warning'
-                        ? 'text-[#FCD34D]'
-                        : 'text-[#34D399]'
-                    }`}
-                  >
-                    {alert.label}
-                  </span>
                 </div>
-              </div>
 
-              <button
-                type="button"
-                onClick={() => handleDirectWhatsApp(client, { whatsappDraft: null })}
-                className="px-3 py-2 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-bold shrink-0 cursor-pointer transition-all"
-              >
-                💬 Invitar
-              </button>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  onClick={() => handleDirectWhatsApp(client, { whatsappDraft: null })}
+                  className="px-3 py-2 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-bold shrink-0 cursor-pointer transition-all"
+                >
+                  Invitar
+                </button>
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -2983,17 +2920,6 @@ const Dashboard = () => {
                     className="px-3.5 py-2 rounded-xl bg-[#F59E0B]/15 hover:bg-[#F59E0B] border border-[#F59E0B]/40 text-xs font-bold text-[#FBBF24] hover:text-[#07090C] cursor-pointer transition-all"
                   >
                     ⚡ Rellenar Huecos
-                  </button>
-                )}
-
-                {openReel && (
-                  <button
-                    type="button"
-                    onClick={() => openReel()}
-                    className="px-3.5 py-2 rounded-xl bg-[#10B981]/15 hover:bg-[#10B981] border border-[#10B981]/40 text-xs font-bold text-[#34D399] hover:text-[#07090C] cursor-pointer transition-all flex items-center space-x-1"
-                  >
-                    <Sparkles size={13} />
-                    <span>Crear Reel</span>
                   </button>
                 )}
               </div>

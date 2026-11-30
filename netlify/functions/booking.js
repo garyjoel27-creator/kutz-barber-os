@@ -4,6 +4,7 @@ import {
   setShopAppointments,
   getShopQueue,
   setShopQueue,
+  getShopClients,
   normalizePhone,
   withShopLock
 } from './lib/blobsClient.js';
@@ -291,6 +292,7 @@ export default async function handler(request, context) {
         phone: shop.phone,
         logo: shop.logo,
         status: shop.status || 'active',
+        themeId: shop.themeId || 'urban-emerald',
         walkInOpen: shop.walkInOpen !== false,
         description: shop.description || '',
         instagramBarber: shop.instagramBarber || '',
@@ -368,6 +370,24 @@ export default async function handler(request, context) {
           status: 422,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
         });
+      }
+
+      // Escudo Anti No-Show: si el teléfono tiene bloqueo isWalkInOnly, solo admite turno presencial
+      if (normalizedClientPhone) {
+        const shopClients = await getShopClients(shopSlug);
+        const flaggedClient = shopClients.find(
+          c => normalizePhone(c.phone) === normalizedClientPhone && (c.isWalkInOnly || Number(c.noShowCount || 0) >= 2)
+        );
+        if (flaggedClient) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'walkin_only_client',
+            message: 'Por ausencias previas sin aviso, este número solo puede solicitar turno presencial en el local.'
+          }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
       }
 
       // Schedule & Work Days Validation
@@ -561,6 +581,16 @@ export default async function handler(request, context) {
 
     // MODE 2: LIVE QUEUE (Turno Rápido Hoy)
     if (type === 'walkin') {
+      if (shop.walkInOpen === false) {
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'walkin_closed',
+          message: 'Hoy solo atendemos con cita previa. Elige día y hora en la agenda.'
+        }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
       const { barberId, serviceId } = body;
       return await withShopLock(shopSlug, async () => {
         const queue = await getShopQueue(shopSlug);

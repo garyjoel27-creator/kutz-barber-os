@@ -15,8 +15,6 @@ import {
   DEFAULT_SHOP_CONFIG,
   SHOP_REX_CONFIG,
   SHOP_JOSEH_CONFIG,
-  SHOP_CAMPODONICO_NAILS_CONFIG,
-  SHOP_SALON_ESTETICA_CONFIG,
   normalizeShopSlug
 } from './shopUtils.js';
 
@@ -92,6 +90,67 @@ export function mergeSyncedSales(remoteSales, localSales) {
 }
 
 /**
+ * Safely merges remote and local client cards by ID & timestamp so 5s polling
+ * never wipes newly created local clients or in-flight avatar/photo uploads.
+ */
+export function mergeSyncedClients(remoteClients, localClients, outbox = [], now = Date.now()) {
+  const remoteList = Array.isArray(remoteClients) ? remoteClients : [];
+  const localList = Array.isArray(localClients) ? localClients : [];
+  const outboxList = Array.isArray(outbox) ? outbox : [];
+
+  const pendingDeletes = new Set();
+  const pendingUpserts = new Set();
+  for (const item of outboxList) {
+    if (item?.action === 'delete_client') {
+      const id = item.payload?.clientId || item.payload?.id;
+      if (id) pendingDeletes.add(String(id));
+    } else if (item?.action === 'upsert_client') {
+      const id = item.payload?.client?.id || item.payload?.id;
+      if (id) pendingUpserts.add(String(id));
+    }
+  }
+
+  const byId = new Map();
+  for (const rc of remoteList) {
+    if (!rc || !rc.id) continue;
+    const id = String(rc.id);
+    if (pendingDeletes.has(id)) continue;
+    byId.set(id, rc);
+  }
+
+  for (const lc of localList) {
+    if (!lc || !lc.id) continue;
+    const id = String(lc.id);
+    if (pendingDeletes.has(id)) continue;
+
+    const existing = byId.get(id);
+    const localUpdatedAt = Number(lc.updatedAt || 0);
+    const isFreshLocal = localUpdatedAt > 0 && now - localUpdatedAt < 120000;
+
+    if (!existing) {
+      // Preserve local client if queued in outbox, created/edited recently (in-flight), or remote is empty
+      if (pendingUpserts.has(id) || isFreshLocal || remoteList.length === 0) {
+        byId.set(id, lc);
+      }
+      continue;
+    }
+
+    const remoteUpdatedAt = Number(existing.updatedAt || 0);
+    if (pendingUpserts.has(id) || localUpdatedAt > remoteUpdatedAt) {
+      byId.set(id, { ...existing, ...lc });
+    } else {
+      // Remote wins, but preserve local avatar/photo if remote doesn't have one yet
+      const merged = { ...lc, ...existing };
+      if (!merged.avatar && lc.avatar) merged.avatar = lc.avatar;
+      if (!merged.photo && lc.photo) merged.photo = lc.photo;
+      byId.set(id, merged);
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+/**
  * Default shop configuration fixture for fallback/offline initialization
  */
 export function getDefaultShopConfig(shopSlug = DEFAULT_SHOP_SLUG) {
@@ -102,7 +161,7 @@ export function getDefaultShopConfig(shopSlug = DEFAULT_SHOP_SLUG) {
     phone: '+34 912 345 678',
     pin: '1234',
     status: 'active',
-    logo: 'https://luminadesk-gary.netlify.app/logo.png',
+    logo: 'https://luminadesk-gary.netlify.app/pwa-192x192.png',
     schedule: {
       openTime: '10:00',
       closeTime: '20:30',
@@ -110,7 +169,7 @@ export function getDefaultShopConfig(shopSlug = DEFAULT_SHOP_SLUG) {
       workDays: [1, 2, 3, 4, 5, 6]
     },
     barbers: [
-      { id: 'rex', name: 'REX', chair: 'SILLÓN 1', specialty: 'Degradados & Skin Fade', avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=300' },
+      { id: 'rex', name: 'REX', chair: 'SILLÓN 1', specialty: 'Degradados & Skin Fade', avatar: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&q=80&w=300' },
       { id: 'kiko', name: 'KIKO', chair: 'SILLÓN 2', specialty: 'Corte & Street', avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=300' },
       { id: 'nico', name: 'NICO', chair: 'SILLÓN 3', specialty: 'Barba & Tijera', avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&q=80&w=300' }
     ],
@@ -235,29 +294,9 @@ export function loadLocalShopState(shopSlug = DEFAULT_SHOP_SLUG, customStorage =
 
   // 1. Config
   let config = safeGetItem(keys.CONFIG, null, storage);
-  if (
-    !config ||
-    ((shopSlug === 'joseh-barber' ||
-      shopSlug === 'campodonico-nails' ||
-      shopSlug === 'campodonico-unas' ||
-      shopSlug === 'peluqueria-estetica' ||
-      shopSlug === 'salon-estetica') &&
-      Number(config.configVersion || 1) < 2)
-  ) {
+  if (!config || (shopSlug === 'joseh-barber' && Number(config.configVersion || 1) < 2)) {
     if (shopSlug === 'joseh-barber') {
       config = { ...SHOP_JOSEH_CONFIG, pin: config?.pin || SHOP_JOSEH_CONFIG.pin };
-    } else if (shopSlug === 'campodonico-nails' || shopSlug === 'campodonico-unas') {
-      config = {
-        ...SHOP_CAMPODONICO_NAILS_CONFIG,
-        slug: shopSlug,
-        pin: config?.pin || SHOP_CAMPODONICO_NAILS_CONFIG.pin
-      };
-    } else if (shopSlug === 'peluqueria-estetica' || shopSlug === 'salon-estetica') {
-      config = {
-        ...SHOP_SALON_ESTETICA_CONFIG,
-        slug: shopSlug,
-        pin: config?.pin || SHOP_SALON_ESTETICA_CONFIG.pin
-      };
     } else if (!config) {
       config = getDefaultShopConfig(shopSlug);
     }
@@ -534,13 +573,15 @@ export async function syncShopData(shopSlug = DEFAULT_SHOP_SLUG, pin = '', optio
     const { updatedAppointments } = cleanExpiredHolds(remote.appointments || []);
     const baseCfg = remote.config || getDefaultShopConfig(shopSlug);
     const mergedSales = mergeSyncedSales(remote.dailySales, currentLocal.dailySales);
+    const pendingOutbox = getOutbox(shopSlug, storage);
+    const mergedClients = mergeSyncedClients(remote.clients, currentLocal.clients, pendingOutbox);
 
     const mergedSnapshot = {
       shopSlug,
       config: pin ? { ...baseCfg, pin: baseCfg.pin || pin } : baseCfg,
       appointments: updatedAppointments,
       queue: remote.queue || [],
-      clients: remote.clients || [],
+      clients: mergedClients,
       dailySales: mergedSales,
       lastSyncedAt: new Date().toISOString()
     };
@@ -699,6 +740,16 @@ export async function dispatchBarberAction(
       local.dailySales = mergeSyncedSales([saleObj], local.dailySales);
       localUpdated = true;
     }
+  } else if (action === 'finish') {
+    if (payload?.appointmentId) {
+      local.appointments = local.appointments.map(apt => {
+        if (String(apt.id) === String(payload.appointmentId)) {
+          localUpdated = true;
+          return { ...apt, status: 'completed', completedAt: Date.now(), updatedAt: new Date().toISOString() };
+        }
+        return apt;
+      });
+    }
   } else if (action === 'update_shop_schedule') {
     local.config = {
       ...(local.config || {}),
@@ -715,7 +766,8 @@ export async function dispatchBarberAction(
           }
         : {}),
       ...(Array.isArray(payload?.services) ? { services: payload.services } : {}),
-      ...(payload?.walkInOpen !== undefined ? { walkInOpen: Boolean(payload.walkInOpen) } : {})
+      ...(payload?.walkInOpen !== undefined ? { walkInOpen: Boolean(payload.walkInOpen) } : {}),
+      ...(typeof payload?.themeId === 'string' && payload.themeId.trim() ? { themeId: payload.themeId.trim() } : {})
     };
     localUpdated = true;
   }

@@ -125,7 +125,7 @@ export default async function handler(request, context) {
       instagramSalon: body.instagramSalon || '',
       googleReviewUrl: body.googleReviewUrl || '',
       timezone: body.timezone || '',
-      logo: body.logo || 'https://luminadesk-gary.netlify.app/logo.png',
+      logo: body.logo || 'https://luminadesk-gary.netlify.app/pwa-192x192.png',
       barbers: Array.isArray(barbers) && barbers.length > 0 ? barbers : [
         { id: 'b1', name: 'Barbero 1', specialty: 'Degradados' }
       ],

@@ -12,11 +12,11 @@ import { registerEmpiricalSuites } from './empirical_m1_challenger2.test.mjs';
 import { registerChallenger1EmpiricalSuites } from './challenger_m1_empirical.test.mjs';
 import { registerM2MultiShopTests } from './m2_multishop_superadmin.test.mjs';
 import { registerPilar1To6VerificationTests } from './pilar1_6_verification.test.mjs';
-import { registerFemaleVerticalsVerificationTests } from './female_verticals_verification.test.mjs';
 import { registerBlock1LegalSecurityTests } from './block1_legal_security.test.mjs';
+import { registerAuditV2BarberOsTests } from './audit_v2_barber_os.test.mjs';
 
 async function main() {
-  const runner = new TestRunner('KUTZ // BARBER OS & LuminaDesk Master E2E Suite');
+  const runner = new TestRunner('KUTZ // BARBER OS Master E2E Suite');
 
   console.log('Loading KUTZ // BARBER OS Redesign E2E suites (Tiers 1–4)...');
   registerAllRedesignSuites(runner);
@@ -45,11 +45,11 @@ async function main() {
   console.log('Loading Pillars 1–5 Real Handlers, Multi-Tenant & Interval Booking Verification Suites...');
   registerPilar1To6VerificationTests(runner);
 
-  console.log('Loading Female Verticals (CM Campodónico Nails & Peluquería/Estética Sin Uñas) Verification Suite...');
-  registerFemaleVerticalsVerificationTests(runner);
-
   console.log('Loading Block 1 Legal, RGPD, ARSOPOL, Anti Brute-Force & VeriFactu Suite...');
   registerBlock1LegalSecurityTests(runner);
+
+  console.log('Loading Audit V2 Pure Barbershop, Photo-to-EMR & Full-Stack Fixes Suite...');
+  registerAuditV2BarberOsTests(runner);
 
   const result = await runner.execute();
 

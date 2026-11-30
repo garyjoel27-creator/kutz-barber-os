@@ -30,7 +30,7 @@ export function safeSetItem(
     console.error('Error de cuota de almacenamiento en localStorage:', err);
     const isQuota = err.name === 'QuotaExceededError' || err.code === 22 || err.number === -2147024882;
     if (isQuota) {
-      const alertMsg = 'Aviso de almacenamiento: El espacio local de fotos está casi lleno. Te recomendamos limpiar historiales antiguos o conectar Firebase.';
+      const alertMsg = 'Aviso de almacenamiento: El espacio local de fotos está casi lleno. Te recomendamos limpiar historiales antiguos o hacer una copia de seguridad.';
       if (typeof onAlert === 'function') {
         onAlert(alertMsg);
       } else if (typeof alert === 'function') {

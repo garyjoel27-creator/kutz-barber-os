@@ -261,7 +261,7 @@ export default async function handler(request, context) {
             id: `c-${Date.now()}`,
             name: target.clientName,
             phone: target.clientPhone || target.phone,
-            avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=300',
+            avatar: '',
             indicativeStyle: target.indicativeStyle || 'Skin Fade',
             treatment: target.serviceName || (target.indicativeStyle ? `Corte ${target.indicativeStyle}` : 'Corte Inicial'),
             lastVisit: 'Alta QR',
@@ -377,22 +377,37 @@ export default async function handler(request, context) {
 
       // 1-TOUCH ACTION: FINISH SERVICE
       if (action === 'finish') {
-        const { chairId, clientId, formulaNotes } = payload;
-        if (clientId && formulaNotes) {
+        const { chairId, clientId, appointmentId, serviceName, formulaNotes } = payload;
+        if (appointmentId) {
+          const aptIndex = appointments.findIndex(a => String(a.id) === String(appointmentId));
+          if (aptIndex !== -1) {
+            appointments[aptIndex] = {
+              ...appointments[aptIndex],
+              status: 'completed',
+              completedAt: Date.now()
+            };
+            await setShopAppointments(shopSlug, appointments);
+          }
+        }
+        if (clientId && (formulaNotes || serviceName)) {
           const clientIndex = clients.findIndex(c => String(c.id) === String(clientId));
           if (clientIndex !== -1) {
             const client = clients[clientIndex];
+            const visitDate = new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
             client.treatments = [
               {
                 id: `t-${Date.now()}`,
-                name: 'Corte en Sillón',
-                formula: formulaNotes,
-                date: new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }),
+                name: serviceName || 'Corte en Sillón',
+                formula: formulaNotes || '',
+                date: visitDate,
                 timestamp: Date.now()
               },
               ...(client.treatments || [])
             ];
+            client.lastVisit = visitDate;
+            if (serviceName) client.treatment = serviceName;
             client.completedVisits = (client.completedVisits || 0) + 1;
+            client.updatedAt = Date.now();
             clients[clientIndex] = client;
             await setShopClients(shopSlug, clients);
           }
@@ -401,7 +416,8 @@ export default async function handler(request, context) {
         return new Response(JSON.stringify({
           success: true,
           action: 'finish',
-          chairId
+          chairId,
+          appointmentId: appointmentId || null
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }

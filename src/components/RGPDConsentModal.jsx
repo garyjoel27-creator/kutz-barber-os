@@ -1,28 +1,32 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  ShieldCheck, X, FileText, CheckCircle2, AlertCircle, 
-  Lock, Camera, Share2, MessageSquare, Printer, Eye, PenTool, Download
+import {
+  ShieldCheck,
+  X,
+  FileText,
+  CheckCircle2,
+  AlertCircle,
+  Lock,
+  Camera,
+  Share2,
+  MessageSquare,
+  Printer,
+  PenTool,
 } from 'lucide-react';
 import SignaturePad from './SignaturePad';
-import { useClients } from '../context/ClientContext';
 import { useShop } from '../context/ShopContext';
 
-const RGPDConsentModal = ({ 
-  isOpen, 
-  onClose, 
-  client, 
+const RGPDConsentModal = ({
+  isOpen,
+  onClose,
+  client,
   onSaveConsent,
-  initialTab = 'form' 
+  initialTab = 'form',
 }) => {
-  const clientCtx = useClients();
   const shopCtx = useShop();
   const activeShop = shopCtx?.activeShop;
-  const shopName = activeShop?.name || 'KUTZ // BARBER STUDIO';
-  const activeModeConfig = clientCtx?.activeModeConfig;
-  const businessMode = clientCtx?.businessMode || 'barber';
-  const [activeTab, setActiveTab] = useState(initialTab); // 'form' | 'document'
-  
-  // Las 4 capas independientes del RGPD
+  const shopName = activeShop?.name || 'KUTZ Barber Studio';
+  const [activeTab, setActiveTab] = useState(initialTab);
+
   const [permissions, setPermissions] = useState({
     treatment: false,
     photosPrivate: false,
@@ -34,7 +38,6 @@ const RGPDConsentModal = ({
   const [errorMessage, setErrorMessage] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
 
-  // Sincronizar estado cada vez que se abre el modal o cambia el cliente
   useEffect(() => {
     if (isOpen && client) {
       setActiveTab(initialTab);
@@ -43,7 +46,10 @@ const RGPDConsentModal = ({
           treatment: !!client.consent.permissions?.treatment,
           photosPrivate: !!client.consent.permissions?.photosPrivate,
           photosMarketing: !!client.consent.permissions?.photosMarketing,
-          communications: !!(client.consent.permissions?.communications ?? client.consent.permissions?.whatsappReminders),
+          communications: !!(
+            client.consent.permissions?.communications ??
+            client.consent.permissions?.whatsappReminders
+          ),
         });
         setSignatureData(client.consent.signatureImage || client.consent.signatureDataUrl || null);
       } else {
@@ -63,28 +69,30 @@ const RGPDConsentModal = ({
   if (!isOpen || !client) return null;
 
   const handleToggle = (key) => {
-    setPermissions(prev => ({ ...prev, [key]: !prev[key] }));
+    setPermissions((prev) => ({ ...prev, [key]: !prev[key] }));
     setErrorMessage('');
   };
 
   const handleSave = () => {
-    // Validación estricta: No se puede prestar servicio sin consentimiento básico
     if (!permissions.treatment) {
-      setErrorMessage('Es obligatorio autorizar la apertura de ficha técnica y registro de alergias para continuar.');
+      setErrorMessage('Debes marcar la autorización de ficha de cliente para continuar.');
       return;
     }
 
     if (!signatureData) {
-      setErrorMessage('Es obligatoria la firma manuscrita digitalizada del cliente para formalizar el consentimiento.');
+      setErrorMessage('Falta la firma digital del cliente para emitir el consentimiento.');
       return;
     }
 
     const consentRecord = {
       signed: true,
       signedAt: new Date().toISOString(),
-      formattedDate: new Date().toLocaleString('es-ES', { 
-        day: '2-digit', month: 'short', year: 'numeric', 
-        hour: '2-digit', minute: '2-digit' 
+      formattedDate: new Date().toLocaleString('es-ES', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
       }),
       policyVersion: '2026.1',
       signatureImage: signatureData,
@@ -94,28 +102,25 @@ const RGPDConsentModal = ({
         photosPrivate: permissions.photosPrivate,
         photosMarketing: permissions.photosMarketing,
         communications: permissions.communications,
-        whatsappReminders: permissions.communications
+        whatsappReminders: permissions.communications,
       },
       documentHash: `SHA256-${Math.random().toString(36).substring(2, 10).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`,
       legalNoticeVersion: '2026.1',
-      legalCustodian: shopName
+      legalCustodian: shopName,
     };
 
     onSaveConsent(client.id, consentRecord);
     setIsSuccess(true);
     setTimeout(() => {
       setIsSuccess(false);
-      setActiveTab('document'); // Pasar automáticamente a ver el documento emitido
-    }, 900);
+      setActiveTab('document');
+    }, 800);
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  const todayFormatted = new Date().toLocaleDateString('es-ES');
 
   return (
     <>
-      {/* Estilos CSS específicos para impresión en A4 limpia del documento oficial */}
       <style>{`
         @media print {
           body * {
@@ -143,193 +148,204 @@ const RGPDConsentModal = ({
         }
       `}</style>
 
-      <div className="fixed inset-0 bg-[#201d1a]/55 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
-        <div className="bg-white rounded-3xl border border-[#ede7e0] shadow-[0_25px_70px_-15px_rgba(70,50,30,0.25)] w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
-          
-          {/* Header Modal con Selector de Pestañas */}
-          <div className="p-5 sm:p-6 border-b border-[#f4f0eb] bg-gradient-to-r from-[#faf8f5] via-white to-[#faf8f5]">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-3.5">
-                <div className="w-10 h-10 rounded-2xl bg-[#537559]/10 border border-[#537559]/20 text-[#537559] flex items-center justify-center shadow-2xs">
+      <div className="fixed inset-0 bg-[#090B0E]/82 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
+        <div className="bg-[#161920] rounded-3xl border border-[#262B36] shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden text-white">
+          {/* Header KUTZ coherente con el tema */}
+          <div className="p-5 sm:p-6 border-b border-[#262B36] bg-[#14171D]">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center space-x-3.5 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/35 text-[#10B981] flex items-center justify-center shrink-0">
                   <ShieldCheck size={22} />
                 </div>
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <h3 className="text-base sm:text-lg font-serif text-[#201d1a] font-medium">
-                      Consentimiento Informado & RGPD
+                <div className="min-w-0">
+                  <div className="flex items-center flex-wrap gap-2">
+                    <h3 className="text-lg font-serif font-bold text-white">
+                      Consentimiento RGPD e Imagen
                     </h3>
-                    <span className="text-[10px] bg-[#f5efe9] text-[#7a5d42] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
-                      {activeModeConfig?.rgpdBadge || 'Art. 9 RGPD + LOPDGDD'}
+                    <span className="text-xs bg-[#10B981]/15 text-[#34D399] border border-[#10B981]/30 px-2.5 py-0.5 rounded-full font-semibold">
+                      RGPD + LOPDGDD
                     </span>
                   </div>
-                  <p className="text-xs text-[#8f857d] font-light">
-                    {activeModeConfig?.clientSingular || 'Clienta'}: <span className="font-medium text-[#201d1a]">{client.name}</span>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5 truncate">
+                    Cliente: <strong className="text-white">{client.name}</strong>
                   </p>
                 </div>
               </div>
 
-              <button 
+              <button
+                type="button"
                 onClick={onClose}
-                className="w-8 h-8 rounded-full bg-white border border-[#ede7e0] text-[#8f857d] hover:text-[#201d1a] hover:bg-[#f5efe9] flex items-center justify-center transition-all cursor-pointer shadow-2xs"
+                aria-label="Cerrar"
+                className="w-9 h-9 rounded-xl bg-[#1C2029] border border-[#262B36] text-[#9CA3AF] hover:text-white flex items-center justify-center transition-all cursor-pointer shrink-0"
               >
-                <X size={16} />
+                <X size={17} />
               </button>
             </div>
 
-            {/* Pestañas: Formulario de Modificación vs Documento Oficial */}
-            <div className="flex items-center space-x-2 mt-4 pt-3 border-t border-[#f4f0eb]/80">
+            <div className="flex items-center space-x-2 mt-4 pt-3 border-t border-[#262B36]">
               <button
                 type="button"
                 onClick={() => setActiveTab('form')}
-                className={`text-xs px-3.5 py-1.5 rounded-xl font-medium transition-all flex items-center space-x-1.5 cursor-pointer ${
+                className={`text-xs px-3.5 py-2 rounded-xl font-semibold transition-all flex items-center space-x-1.5 cursor-pointer ${
                   activeTab === 'form'
-                    ? 'bg-[#201d1a] text-[#faf8f5] shadow-xs'
-                    : 'text-[#8f857d] hover:text-[#201d1a] hover:bg-[#f5efe9]'
+                    ? 'bg-[#10B981] text-[#07090C]'
+                    : 'bg-[#1C2029] text-[#D1D5DB] hover:text-white border border-[#262B36]'
                 }`}
               >
                 <PenTool size={13} />
-                <span>Formulario & Firma</span>
+                <span>Formulario y firma</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('document')}
-                className={`text-xs px-3.5 py-1.5 rounded-xl font-medium transition-all flex items-center space-x-1.5 cursor-pointer ${
+                className={`text-xs px-3.5 py-2 rounded-xl font-semibold transition-all flex items-center space-x-1.5 cursor-pointer ${
                   activeTab === 'document'
-                    ? 'bg-[#201d1a] text-[#faf8f5] shadow-xs'
-                    : 'text-[#8f857d] hover:text-[#201d1a] hover:bg-[#f5efe9]'
+                    ? 'bg-[#10B981] text-[#07090C]'
+                    : 'bg-[#1C2029] text-[#D1D5DB] hover:text-white border border-[#262B36]'
                 }`}
               >
                 <FileText size={13} />
-                <span>Documento Oficial (PDF / Imprimir)</span>
-                {client.consent?.signed && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#537559]"></span>
-                )}
+                <span>Certificado (PDF / Imprimir)</span>
               </button>
             </div>
           </div>
 
           {/* VISTA 1: Formulario Interactivo y Firma Digital */}
           {activeTab === 'form' && (
-            <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-[#faf8f5]/30">
-              
-              {/* Cuadro Legal de Primera Capa (Art. 13 RGPD) */}
-              <div className="bg-white rounded-2xl p-4 border border-[#ede7e0] text-[11px] text-[#5c544d] space-y-2 leading-relaxed shadow-xs">
-                <div className="flex items-center space-x-2 text-[#7a5d42] font-semibold uppercase tracking-wider text-[10px]">
-                  <Lock size={12} />
-                  <span>Información Básica sobre Protección de Datos (Art. 13 RGPD — {activeModeConfig?.badge || 'Estética'})</span>
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 bg-[#11141B]">
+              <div className="bg-[#161920] rounded-2xl p-4 border border-[#262B36] text-xs text-[#D1D5DB] space-y-2 leading-relaxed">
+                <div className="flex items-center space-x-2 text-[#34D399] font-bold">
+                  <Lock size={13} />
+                  <span>Información básica sobre protección de datos (Art. 13 RGPD)</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[#f4f0eb]">
-                  <div><strong className="text-[#201d1a]">Responsable:</strong> {shopName}</div>
-                  <div><strong className="text-[#201d1a]">Legitimación:</strong> Consentimiento explícito (Art. 9.2.a RGPD).</div>
-                  <div><strong className="text-[#201d1a]">Custodia:</strong> {activeModeConfig?.rgpdCustodyText || 'Durante relación activa'}.</div>
-                  <div><strong className="text-[#201d1a]">Derechos:</strong> Acceso, rectificación, supresión y portabilidad.</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#262B36]">
+                  <div>
+                    <strong className="text-white">Responsable:</strong> {shopName}
+                  </div>
+                  <div>
+                    <strong className="text-white">Finalidad:</strong> Ficha de corte, avisos y derechos de imagen.
+                  </div>
+                  <div>
+                    <strong className="text-white">Custodia:</strong> Mientras siga siendo cliente (borrado inmediato disponible).
+                  </div>
+                  <div>
+                    <strong className="text-white">Derechos:</strong> Acceso, rectificación, supresión y portabilidad.
+                  </div>
                 </div>
               </div>
 
-              {/* Las 4 Capas de Consentimiento Diferenciado */}
               <div className="space-y-3">
-                <div className="text-xs font-serif text-[#201d1a] font-medium tracking-wide">
-                  Autorizaciones Específicas por Capas
-                </div>
+                <div className="text-sm font-bold text-white">Autorizaciones por capas</div>
 
-                {/* Capa 1: Asistencial / Tratamiento (Obligatoria) */}
-                <label className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                  permissions.treatment ? 'bg-[#537559]/5 border-[#537559]/40' : 'bg-white border-[#ede7e0]'
-                }`}>
-                  <input 
-                    type="checkbox" 
-                    checked={permissions.treatment} 
+                <label
+                  className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
+                    permissions.treatment
+                      ? 'bg-[#10B981]/12 border-[#10B981]/50'
+                      : 'bg-[#161920] border-[#262B36]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={permissions.treatment}
                     onChange={() => handleToggle('treatment')}
-                    className="mt-0.5 accent-[#537559] w-4 h-4 rounded cursor-pointer"
+                    className="mt-1 accent-[#10B981] w-4 h-4 rounded cursor-pointer"
                   />
                   <div className="flex-1 text-xs">
-                    <div className="flex items-center space-x-1.5 font-medium text-[#201d1a]">
-                      <FileText size={14} className="text-[#7a5d42]" />
-                      <span>1. Apertura de Ficha Técnica, Alergias y Servicio (Obligatorio)</span>
+                    <div className="flex items-center space-x-1.5 font-bold text-white">
+                      <FileText size={14} className="text-[#34D399]" />
+                      <span>1. Ficha de cliente, peines y avisos de piel (Obligatorio)</span>
                     </div>
-                    <p className="text-[11px] text-[#8f857d] mt-0.5 leading-snug">
-                      {activeModeConfig?.rgpdTreatmentClause || 'Autorizo la apertura de mi expediente, registro de alergias y realización de los protocolos acordados.'}
+                    <p className="text-[#9CA3AF] mt-1 leading-snug">
+                      Autorizo la gestión de mi ficha de barbería, notas de corte y sensibilidades en piel o cuello.
                     </p>
                   </div>
                 </label>
 
-                {/* Capa 2: Fotos Internas Antes/Después (Opcional) */}
-                <label className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                  permissions.photosPrivate ? 'bg-[#537559]/5 border-[#537559]/40' : 'bg-white border-[#ede7e0]'
-                }`}>
-                  <input 
-                    type="checkbox" 
-                    checked={permissions.photosPrivate} 
+                <label
+                  className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
+                    permissions.photosPrivate
+                      ? 'bg-[#10B981]/12 border-[#10B981]/50'
+                      : 'bg-[#161920] border-[#262B36]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={permissions.photosPrivate}
                     onChange={() => handleToggle('photosPrivate')}
-                    className="mt-0.5 accent-[#537559] w-4 h-4 rounded cursor-pointer"
+                    className="mt-1 accent-[#10B981] w-4 h-4 rounded cursor-pointer"
                   />
                   <div className="flex-1 text-xs">
-                    <div className="flex items-center space-x-1.5 font-medium text-[#201d1a]">
-                      <Camera size={14} className="text-[#7a5d42]" />
-                      <span>2. Fotografías Internas Antes/Después (Opcional)</span>
+                    <div className="flex items-center space-x-1.5 font-bold text-white">
+                      <Camera size={14} className="text-[#34D399]" />
+                      <span>2. Fotos Antes/Después en mi ficha privada (Opcional)</span>
                     </div>
-                    <p className="text-[11px] text-[#8f857d] mt-0.5 leading-snug">
-                      Consiento la captura de imágenes Antes/Después para constancia confidencial en mi ficha y seguimiento de estilo.
+                    <p className="text-[#9CA3AF] mt-1 leading-snug">
+                      Consiento guardar fotos de mis cortes solo en mi ficha interna como referencia para próximas visitas.
                     </p>
                   </div>
                 </label>
 
-                {/* Capa 3: Redes Sociales / Marketing (Opcional) */}
-                <label className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                  permissions.photosMarketing ? 'bg-[#9c7a5b]/10 border-[#9c7a5b]/50' : 'bg-white border-[#ede7e0]'
-                }`}>
-                  <input 
-                    type="checkbox" 
-                    checked={permissions.photosMarketing} 
+                <label
+                  className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
+                    permissions.photosMarketing
+                      ? 'bg-[#10B981]/12 border-[#10B981]/50'
+                      : 'bg-[#161920] border-[#262B36]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={permissions.photosMarketing}
                     onChange={() => handleToggle('photosMarketing')}
-                    className="mt-0.5 accent-[#9c7a5b] w-4 h-4 rounded cursor-pointer"
+                    className="mt-1 accent-[#10B981] w-4 h-4 rounded cursor-pointer"
                   />
                   <div className="flex-1 text-xs">
-                    <div className="flex items-center space-x-1.5 font-medium text-[#201d1a]">
-                      <Share2 size={14} className="text-[#9c7a5b]" />
-                      <span>3. Difusión en Redes Sociales o Web (Opcional)</span>
+                    <div className="flex items-center space-x-1.5 font-bold text-white">
+                      <Share2 size={14} className="text-[#34D399]" />
+                      <span>3. Publicar fotos en Instagram / TikTok de la barbería (Opcional)</span>
                     </div>
-                    <p className="text-[11px] text-[#8f857d] mt-0.5 leading-snug">
-                      Autorizo el uso de mis resultados o time-lapse en las redes del centro con fines divulgativos (puede revocarse en cualquier momento).
+                    <p className="text-[#9CA3AF] mt-1 leading-snug">
+                      Autorizo mostrar el resultado de mi corte en las redes sociales de {shopName} (revocable en cualquier momento).
                     </p>
                   </div>
                 </label>
 
-                {/* Capa 4: Notificaciones y Avisos de Retoque WhatsApp (Opcional) */}
-                <label className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                  permissions.communications ? 'bg-[#537559]/5 border-[#537559]/40' : 'bg-white border-[#ede7e0]'
-                }`}>
-                  <input 
-                    type="checkbox" 
-                    checked={permissions.communications} 
+                <label
+                  className={`flex items-start space-x-3.5 p-3.5 rounded-2xl border transition-all cursor-pointer ${
+                    permissions.communications
+                      ? 'bg-[#10B981]/12 border-[#10B981]/50'
+                      : 'bg-[#161920] border-[#262B36]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={permissions.communications}
                     onChange={() => handleToggle('communications')}
-                    className="mt-0.5 accent-[#537559] w-4 h-4 rounded cursor-pointer"
+                    className="mt-1 accent-[#10B981] w-4 h-4 rounded cursor-pointer"
                   />
                   <div className="flex-1 text-xs">
-                    <div className="flex items-center space-x-1.5 font-medium text-[#201d1a]">
-                      <MessageSquare size={14} className="text-[#7a5d42]" />
-                      <span>4. Recordatorios y Avisos de Retoque por WhatsApp (Opcional)</span>
+                    <div className="flex items-center space-x-1.5 font-bold text-white">
+                      <MessageSquare size={14} className="text-[#34D399]" />
+                      <span>4. Recordatorios de cita y repaso por WhatsApp (Opcional)</span>
                     </div>
-                    <p className="text-[11px] text-[#8f857d] mt-0.5 leading-snug">
-                      Acepto recibir recordatorios preventivos de retoque y recomendaciones de cuidado post-tratamiento por mensajería.
+                    <p className="text-[#9CA3AF] mt-1 leading-snug">
+                      Acepto recibir confirmaciones de cita y avisos de repaso por WhatsApp.
                     </p>
                   </div>
                 </label>
               </div>
 
-              {/* Sección de Firma Digitalizada */}
-              <div className="space-y-2 pt-2">
+              <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-serif text-[#201d1a] font-medium tracking-wide">
-                    Firma Manuscrita Digitalizada del {activeModeConfig?.clientSingular || 'Cliente'}
-                  </span>
-                  <span className="text-[10px] text-[#8f857d]">
-                    {client.consent?.signed ? `Firmado el: ${client.consent.formattedDate}` : `Fecha: ${new Date().toLocaleDateString('es-ES')}`}
+                  <span className="text-sm font-bold text-white">Firma del cliente</span>
+                  <span className="text-xs text-[#9CA3AF] tabular-nums">
+                    {client.consent?.signed
+                      ? `Firmado: ${client.consent.formattedDate}`
+                      : `Fecha: ${todayFormatted}`}
                   </span>
                 </div>
 
-                <SignaturePad 
+                <SignaturePad
                   onSave={(dataUrl) => {
                     setSignatureData(dataUrl);
                     setErrorMessage('');
@@ -342,189 +358,173 @@ const RGPDConsentModal = ({
                 />
 
                 {signatureData && (
-                  <div className="flex items-center space-x-1.5 text-[11px] text-[#537559] bg-[#537559]/10 px-3 py-1.5 rounded-xl">
-                    <CheckCircle2 size={13} />
-                    <span>Trazo de firma registrado correctamente y vinculado a este expediente.</span>
+                  <div className="flex items-center space-x-1.5 text-xs text-[#34D399] bg-[#10B981]/15 border border-[#10B981]/30 px-3 py-2 rounded-xl">
+                    <CheckCircle2 size={14} />
+                    <span>Firma registrada correctamente en esta ficha.</span>
                   </div>
                 )}
               </div>
 
               {errorMessage && (
-                <div className="flex items-center space-x-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 p-3 rounded-xl animate-shake">
+                <div className="flex items-center space-x-2 text-xs text-rose-300 bg-rose-500/15 border border-rose-500/40 p-3 rounded-xl">
                   <AlertCircle size={15} className="shrink-0" />
                   <span>{errorMessage}</span>
                 </div>
               )}
 
               {isSuccess && (
-                <div className="flex items-center space-x-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 p-3 rounded-xl">
+                <div className="flex items-center space-x-2 text-xs text-[#34D399] bg-[#10B981]/15 border border-[#10B981]/40 p-3 rounded-xl">
                   <CheckCircle2 size={15} className="shrink-0" />
-                  <span>¡Consentimiento informado y firma RGPD actualizados con éxito!</span>
+                  <span>Consentimiento RGPD guardado correctamente.</span>
                 </div>
               )}
             </div>
           )}
 
-          {/* VISTA 2: DOCUMENTO OFICIAL FORMAL (Descargable / Imprimible A4) */}
+          {/* VISTA 2: Documento Oficial Imprimible A4 (siempre blanco sobre negro para impresión limpia) */}
           {activeTab === 'document' && (
-            <div className="flex-1 overflow-y-auto p-6 bg-[#faf8f5]/50">
-              
-              {/* Documento Estilizado como Certificado Legal */}
-              <div 
-                id="rgpd-printable-doc" 
-                className="bg-white p-8 rounded-2xl border border-[#ede7e0] shadow-sm text-[#201d1a] space-y-6 text-xs leading-relaxed font-sans"
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 bg-[#11141B]">
+              <div
+                id="rgpd-printable-doc"
+                className="bg-white p-6 sm:p-8 rounded-2xl border border-[#E5E7EB] shadow-sm text-[#111827] space-y-5 text-xs leading-relaxed font-sans"
               >
-                {/* Membrete Oficial */}
-                <div className="border-b-2 border-[#201d1a] pb-4 flex justify-between items-start">
+                <div className="border-b-2 border-[#111827] pb-4 flex justify-between items-start gap-4">
                   <div>
-                    <h1 className="text-xl font-serif tracking-wider font-semibold text-[#201d1a]">
-                      {shopName}
-                    </h1>
-                    <p className="text-[10px] text-[#8f857d] uppercase tracking-widest mt-0.5">
-                      {activeModeConfig?.badge || 'Centro de Estética Avanzada & Cabina'}
-                    </p>
+                    <h1 className="text-xl font-serif font-bold text-[#111827]">{shopName}</h1>
+                    <p className="text-xs text-[#4B5563] mt-0.5">Barbería Profesional · Registro RGPD</p>
                   </div>
-                  <div className="text-right text-[10px] text-[#5c544d]">
-                    <div className="font-bold text-[#201d1a]">EXPEDIENTE #{String(client.id).slice(-6)}</div>
-                    <div>Fecha: {client.consent?.formattedDate || new Date().toLocaleDateString('es-ES')}</div>
-                    <div>Normativa: {activeModeConfig?.rgpdBadge || 'RGPD-2026-v2.1'}</div>
+                  <div className="text-right text-xs text-[#4B5563] tabular-nums">
+                    <div className="font-bold text-[#111827]">
+                      Ficha #{String(client.id).slice(-6)}
+                    </div>
+                    <div>{client.consent?.formattedDate || todayFormatted}</div>
+                    <div>RGPD 2026.1</div>
                   </div>
                 </div>
 
-                {/* Título Oficial del Documento */}
-                <div className="text-center py-2 bg-[#faf8f5] rounded-xl border border-[#ede7e0]">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-[#201d1a]">
-                    Documento de Información y Consentimiento Expreso ({activeModeConfig?.shortName || 'Estética'})
+                <div className="text-center py-2.5 bg-[#F9FAFB] rounded-xl border border-[#E5E7EB]">
+                  <h2 className="text-xs font-bold text-[#111827]">
+                    Documento de Información y Consentimiento Expreso (RGPD / LOPDGDD)
                   </h2>
-                  <p className="text-[10px] text-[#7a5d42]">
-                    {businessMode === 'clinica'
-                      ? 'Conforme al Reglamento (UE) 2016/679 (RGPD), LOPDGDD 3/2018 y Ley 41/2002 de Autonomía del Paciente'
-                      : 'Conforme al Reglamento (UE) 2016/679 (RGPD), LOPDGDD 3/2018 y Ley Orgánica 1/1982 de Derecho a la Propia Imagen'}
+                  <p className="text-xs text-[#4B5563] mt-0.5">
+                    Reglamento (UE) 2016/679, LOPDGDD 3/2018 y Ley Orgánica 1/1982 de Derecho a la Propia Imagen
                   </p>
                 </div>
 
-                {/* Datos del Paciente / Clienta */}
-                <div className="grid grid-cols-2 gap-4 p-3 bg-[#faf8f5]/60 rounded-xl border border-[#ede7e0]/80 text-[11px]">
-                  <div><strong>{activeModeConfig?.clientSingular || 'Clienta'}:</strong> {client.name}</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-[#F9FAFB] rounded-xl border border-[#E5E7EB] text-xs">
+                  <div><strong>Cliente:</strong> {client.name}</div>
                   <div><strong>Teléfono:</strong> {client.phone || 'No registrado'}</div>
-                  <div><strong>Email:</strong> {client.email || 'No registrado'}</div>
-                  <div><strong>Responsable de Tratamiento:</strong> {shopName}</div>
+                  <div><strong>IG / Email:</strong> {client.email || 'No registrado'}</div>
+                  <div><strong>Responsable:</strong> {shopName}</div>
                 </div>
 
-                {/* Cláusulas Legales Informativas */}
-                <div className="space-y-3 text-[11px] text-[#4a433d]">
+                <div className="space-y-2.5 text-xs text-[#374151]">
                   <p>
-                    <strong>1. Protección de Datos de Salud y Sensibilidades (Art. 9 RGPD):</strong> {activeModeConfig?.rgpdTreatmentClause || 'El interesado ha sido informado de que los datos recogidos sobre alergias, sensibilidades dérmicas/capilares y fórmulas aplicadas se tratan exclusivamente para garantizar su seguridad durante el servicio.'}
+                    <strong>1. Finalidad y Sensibilidades:</strong> Los datos de contacto, receta de corte y notas de sensibilidad cutánea se usan exclusivamente para prestar el servicio de barbería con seguridad.
                   </p>
                   <p>
-                    <strong>2. Plazo de Conservación y Supresión:</strong> {businessMode === 'clinica'
-                      ? 'De conformidad con la legislación sanitaria española (Ley 41/2002), la historia clínica será custodiada durante un periodo mínimo de cinco (5) años desde la última asistencia.'
-                      : 'Los datos técnicos, fórmulas y fotografías se conservarán mientras se mantenga la relación comercial con el salón/centro de estética, pudiendo solicitar su borrado o supresión inmediata en cualquier momento.'}
+                    <strong>2. Conservación y Supresión:</strong> Los datos y fotos se conservan mientras se mantenga la relación con la barbería, pudiendo solicitar portabilidad o borrado inmediato en cualquier momento.
                   </p>
                   <p>
-                    <strong>3. Derechos ARSOPOL y Revocación de Imagen:</strong> El interesado podrá ejercer en cualquier momento sus derechos de acceso, rectificación, supresión, limitación, portabilidad o revocar el uso comercial de su imagen en redes sociales (Instagram/TikTok/Web) ante la dirección del centro o ante la AEPD.
+                    <strong>3. Derechos ARSOPOL:</strong> El cliente puede ejercer sus derechos de acceso, rectificación, supresión, limitación, portabilidad o revocar el uso de su imagen en redes ante {shopName} o ante la AEPD.
                   </p>
                 </div>
 
-                {/* Desglose de Permisos Otorgados */}
-                <div className="border border-[#ede7e0] rounded-xl overflow-hidden text-[11px]">
-                  <div className="bg-[#f5efe9] px-3 py-2 font-bold text-[#7a5d42] border-b border-[#ede7e0]">
-                    Desglose de Autorizaciones y Consentimientos Otorgados
+                <div className="border border-[#E5E7EB] rounded-xl overflow-hidden text-xs">
+                  <div className="bg-[#F3F4F6] px-3.5 py-2 font-bold text-[#111827] border-b border-[#E5E7EB]">
+                    Permisos otorgados
                   </div>
-                  <div className="p-3 space-y-2">
+                  <div className="p-3.5 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span>• Ficha Técnica, Alergias y Servicio (Art. 9.2.a RGPD):</span>
-                      <strong className={permissions.treatment ? 'text-[#537559]' : 'text-[#96423b]'}>
-                        {permissions.treatment ? '[X] CONCEDIDO' : '[ ] DENEGADO'}
+                      <span>Ficha técnica de corte y sensibilidades:</span>
+                      <strong className={permissions.treatment ? 'text-[#059669]' : 'text-[#DC2626]'}>
+                        {permissions.treatment ? '[X] Concedido' : '[ ] Denegado'}
                       </strong>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span>• Captura de Fotografías para Control Interno:</span>
-                      <strong className={permissions.photosPrivate ? 'text-[#537559]' : 'text-[#96423b]'}>
-                        {permissions.photosPrivate ? '[X] CONCEDIDO' : '[ ] DENEGADO'}
+                      <span>Fotos Antes/Después en ficha interna:</span>
+                      <strong className={permissions.photosPrivate ? 'text-[#059669]' : 'text-[#6B7280]'}>
+                        {permissions.photosPrivate ? '[X] Concedido' : '[ ] No concedido'}
                       </strong>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span>• Difusión de Fotografías / Time-Lapse en Redes Sociales o Web:</span>
-                      <strong className={permissions.photosMarketing ? 'text-[#537559]' : 'text-[#8f857d]'}>
-                        {permissions.photosMarketing ? '[X] CONCEDIDO' : '[ ] NO CONCEDIDO'}
+                      <span>Difusión en Instagram / TikTok de la barbería:</span>
+                      <strong className={permissions.photosMarketing ? 'text-[#059669]' : 'text-[#6B7280]'}>
+                        {permissions.photosMarketing ? '[X] Concedido' : '[ ] No concedido'}
                       </strong>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span>• Comunicaciones y Recordatorios de Retoque por WhatsApp:</span>
-                      <strong className={permissions.communications ? 'text-[#537559]' : 'text-[#8f857d]'}>
-                        {permissions.communications ? '[X] CONCEDIDO' : '[ ] NO CONCEDIDO'}
+                      <span>Avisos y recordatorios por WhatsApp:</span>
+                      <strong className={permissions.communications ? 'text-[#059669]' : 'text-[#6B7280]'}>
+                        {permissions.communications ? '[X] Concedido' : '[ ] No concedido'}
                       </strong>
                     </div>
                     {client.consent?.revokedAt && (
-                      <p className="text-[10px] text-[#96423b] pt-1 border-t border-[#ede7e0]">
+                      <p className="text-xs text-[#DC2626] pt-1 border-t border-[#E5E7EB]">
                         Permisos opcionales revocados el: {new Date(client.consent.revokedAt).toLocaleString('es-ES')}
                       </p>
                     )}
                   </div>
                 </div>
 
-                {/* Recuadro de Firma Digital y Sello */}
-                <div className="pt-4 border-t border-[#ede7e0] grid grid-cols-2 gap-6 items-end">
-                  <div className="space-y-1 text-[10px] text-[#8f857d]">
-                    <div><strong>Sello de Integridad Digital:</strong></div>
-                    <div className="font-mono text-[9px] bg-[#faf8f5] p-1.5 rounded border border-[#ede7e0] break-all">
-                      {client.consent?.documentHash || 'HASH-PENDIENTE-DE-FIRMA'}
+                <div className="pt-4 border-t border-[#E5E7EB] grid grid-cols-1 sm:grid-cols-2 gap-6 items-end">
+                  <div className="space-y-1 text-xs text-[#4B5563]">
+                    <div><strong>Sello de integridad:</strong></div>
+                    <div className="font-mono text-xs bg-[#F3F4F6] p-2 rounded border border-[#E5E7EB] break-all">
+                      {client.consent?.documentHash || 'PENDIENTE-DE-FIRMA'}
                     </div>
-                    <div>Fecha y Hora Oficial: {client.consent?.formattedDate || new Date().toLocaleString('es-ES')}</div>
+                    <div className="tabular-nums">
+                      Emitido: {client.consent?.formattedDate || todayFormatted}
+                    </div>
                   </div>
 
-                  <div className="text-right flex flex-col items-end">
-                    <div className="text-[10px] text-[#7a5d42] font-semibold mb-1">
-                      Firma del {activeModeConfig?.clientSingular || 'Cliente'}:
-                    </div>
+                  <div className="flex flex-col sm:items-end">
+                    <div className="text-xs text-[#4B5563] font-semibold mb-1">Firma del cliente:</div>
                     {signatureData ? (
-                      <div className="border border-[#ede7e0] bg-[#faf8f5] rounded-xl p-2 w-48 h-20 flex items-center justify-center">
-                        <img 
-                          src={signatureData} 
-                          alt="Firma del paciente" 
-                          className="max-h-full max-w-full object-contain" 
+                      <div className="border border-[#E5E7EB] bg-[#F9FAFB] rounded-xl p-2 w-48 h-20 flex items-center justify-center">
+                        <img
+                          src={signatureData}
+                          alt="Firma del cliente"
+                          className="max-h-full max-w-full object-contain"
                         />
                       </div>
                     ) : (
-                      <div className="border-2 border-dashed border-[#ede7e0] rounded-xl p-2 w-48 h-20 flex items-center justify-center text-[10px] text-[#b8afa6]">
-                        [Pendiente de firma]
+                      <div className="border-2 border-dashed border-[#D1D5DB] rounded-xl p-2 w-48 h-20 flex items-center justify-center text-xs text-[#6B7280]">
+                        Pendiente de firma
                       </div>
                     )}
-                    <div className="text-[10px] text-[#201d1a] mt-1 font-medium">{client.name}</div>
+                    <div className="text-xs text-[#111827] mt-1 font-semibold">{client.name}</div>
                   </div>
                 </div>
-
               </div>
             </div>
           )}
 
-          {/* Footer con Acciones */}
-          <div className="p-5 border-t border-[#ede7e0] bg-white flex items-center justify-between no-print">
-            <div className="text-[10px] text-[#8f857d] flex items-center space-x-1">
-              <Lock size={11} />
-              <span>Validez jurídica plena conforme al RGPD Europeo y LOPDGDD española</span>
+          {/* Footer Acciones */}
+          <div className="p-4 sm:p-5 border-t border-[#262B36] bg-[#14171D] flex flex-wrap items-center justify-between gap-3 no-print">
+            <div className="text-xs text-[#9CA3AF] flex items-center space-x-1.5">
+              <Lock size={13} className="text-[#10B981]" />
+              <span>Cumplimiento RGPD / LOPDGDD</span>
             </div>
 
-            <div className="flex items-center space-x-3">
+            <div className="flex items-center space-x-2.5">
               {activeTab === 'document' ? (
                 <>
                   <button
                     type="button"
-                    onClick={handlePrint}
-                    className="btn-author-secondary text-xs py-2.5 px-4 cursor-pointer inline-flex items-center space-x-1.5 border border-[#9c7a5b]/40 hover:border-[#9c7a5b]"
+                    onClick={() => window.print()}
+                    className="btn-author-secondary text-xs py-2.5 px-4 cursor-pointer"
                   >
                     <Printer size={15} />
-                    <span>Imprimir / Guardar como PDF</span>
+                    <span>Imprimir / PDF</span>
                   </button>
-
                   <button
                     type="button"
                     onClick={() => setActiveTab('form')}
-                    className="btn-author text-xs py-2.5 px-5 cursor-pointer inline-flex items-center space-x-1.5"
+                    className="btn-author text-xs py-2.5 px-4 cursor-pointer"
                   >
                     <PenTool size={14} />
-                    <span>Modificar Datos</span>
+                    <span>Editar firma</span>
                   </button>
                 </>
               ) : (
@@ -532,23 +532,22 @@ const RGPDConsentModal = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="text-xs px-4 py-2.5 rounded-xl border border-[#ede7e0] text-[#7a5d42] hover:bg-[#faf8f5] transition-colors cursor-pointer"
+                    className="text-xs px-4 py-2.5 rounded-xl border border-[#262B36] text-[#D1D5DB] hover:bg-[#1C2029] transition-colors cursor-pointer"
                   >
                     Cerrar
                   </button>
                   <button
                     type="button"
                     onClick={handleSave}
-                    className="btn-author text-xs py-2.5 px-6 cursor-pointer inline-flex items-center space-x-1.5"
+                    className="btn-author text-xs py-2.5 px-5 cursor-pointer"
                   >
                     <CheckCircle2 size={15} />
-                    <span>{client.consent?.signed ? 'Actualizar Consentimiento' : 'Guardar y Emitir Documento'}</span>
+                    <span>{client.consent?.signed ? 'Actualizar firma' : 'Guardar y emitir'}</span>
                   </button>
                 </>
               )}
             </div>
           </div>
-
         </div>
       </div>
     </>
