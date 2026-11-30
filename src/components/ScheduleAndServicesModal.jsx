@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Clock,
@@ -55,13 +56,19 @@ function buildInitialScheduleDraft(shop) {
 
 function buildInitialServicesDraft(shop) {
   const list = Array.isArray(shop?.services) ? shop.services : [];
-  return list.map((s, idx) => ({
-    id: s.id || `srv-${idx + 1}`,
-    name: s.name || 'Servicio',
-    price: Number.isFinite(Number(s.price)) ? Number(s.price) : 15,
-    durationMinutes: Number(s.durationMinutes) || 30,
-    category: s.category || 'corte',
-  }));
+  return list.map((s, idx) => {
+    const parsedPrice = Number.isFinite(Number(s.price)) ? Number(s.price) : 15;
+    return {
+      ...s,
+      id: s.id || `srv-${idx + 1}`,
+      name: s.name || 'Servicio',
+      price: parsedPrice,
+      _initialPrice: parsedPrice,
+      _initialPriceLabel: s.priceLabel || '',
+      durationMinutes: Number(s.durationMinutes) || 30,
+      category: s.category || 'corte',
+    };
+  });
 }
 
 const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose, onSave }) => {
@@ -138,7 +145,8 @@ const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose,
     setServices((prev) =>
       prev.map((s) => {
         if (s.id !== id) return s;
-        const nextPrice = Math.max(1, Math.round((Number(s.price) + delta) * 2) / 2);
+        const base = Number(s.price) || 1;
+        const nextPrice = Math.max(1, Math.round((base + delta) * 2) / 2);
         return { ...s, price: nextPrice };
       })
     );
@@ -176,7 +184,25 @@ const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose,
     try {
       const firstOpenDow = schedule.workDays.find((d) => schedule.hoursByDay[d]) ?? 1;
       const fallbackCfg = schedule.hoursByDay[firstOpenDow] || { openTime: '10:00', closeTime: '19:00' };
+      const openHours = schedule.workDays
+        .map((d) => schedule.hoursByDay[d]?.openTime)
+        .filter(Boolean)
+        .map((t) => parseInt(String(t).split(':')[0], 10))
+        .filter((h) => !isNaN(h));
+      const closeHours = schedule.workDays
+        .map((d) => schedule.hoursByDay[d]?.closeTime)
+        .filter(Boolean)
+        .map((t) => {
+          const [h, m] = String(t).split(':').map(Number);
+          return isNaN(h) ? null : m > 0 ? h + 1 : h;
+        })
+        .filter((h) => h !== null);
+      const startHour = openHours.length > 0 ? Math.min(...openHours) : 9;
+      const endHour = closeHours.length > 0 ? Math.max(...closeHours) : 20;
+
       const cleanSchedule = {
+        startHour,
+        endHour,
         openTime: fallbackCfg.openTime,
         closeTime: fallbackCfg.closeTime,
         slotMinutes: Number(schedule.slotMinutes) || 30,
@@ -185,13 +211,17 @@ const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose,
       };
       const cleanServices = services
         .filter((s) => s.name.trim())
-        .map((s) => ({
-          ...s,
-          name: s.name.trim(),
-          price: Math.max(1, Number(s.price) || 1),
-          priceLabel: `${Math.max(1, Number(s.price) || 1)}€`,
-          durationMinutes: Math.max(15, Number(s.durationMinutes) || 30),
-        }));
+        .map(({ _initialPrice, _initialPriceLabel, ...rest }) => {
+          const cleanPrice = Math.max(1, Number(rest.price) || 1);
+          const priceChanged = _initialPrice === undefined || cleanPrice !== _initialPrice;
+          return {
+            ...rest,
+            name: rest.name.trim(),
+            price: cleanPrice,
+            priceLabel: !priceChanged && _initialPriceLabel ? _initialPriceLabel : `${cleanPrice}€`,
+            durationMinutes: Math.max(15, Number(rest.durationMinutes) || 30),
+          };
+        });
       await onSave({ schedule: cleanSchedule, services: cleanServices });
       onClose();
     } finally {
@@ -199,8 +229,8 @@ const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose,
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200">
+  const modalContent = (
+    <div className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200">
       <div
         data-testid="schedule-services-modal"
         className="w-full sm:max-w-xl bg-[#101318] border border-[#252A36] rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden"
@@ -497,11 +527,17 @@ const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose,
                             step="0.5"
                             aria-label={`Precio de ${srv.name}`}
                             value={srv.price}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const raw = e.target.value;
                               updateServiceField(srv.id, {
-                                price: Math.max(0, Number(e.target.value)),
-                              })
-                            }
+                                price: raw === '' ? '' : Math.max(0, Number(raw)),
+                              });
+                            }}
+                            onBlur={(e) => {
+                              if (e.target.value === '' || Number(e.target.value) < 1) {
+                                updateServiceField(srv.id, { price: 1 });
+                              }
+                            }}
                             className="w-14 text-center bg-transparent text-base font-bold tabular-nums text-[#34D399] focus:outline-none"
                           />
                           <span className="text-sm font-bold text-[#34D399]">€</span>
@@ -570,6 +606,8 @@ const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose,
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 const ScheduleAndServicesModal = ({ isOpen, shop, initialTab = 'schedule', onClose, onSave }) => {

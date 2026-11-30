@@ -354,13 +354,15 @@ const Dashboard = () => {
       ...activeShop,
       schedule: fullSchedule,
       services: updatedServices,
+      updatedAt: Date.now(),
     };
     saveLocalShopState(activeShopSlug, { ...state, config: nextConfig });
 
+    let dispatchRes = null;
     if (updateShopScheduleAndServices) {
-      await updateShopScheduleAndServices({ schedule: fullSchedule, services: updatedServices });
+      dispatchRes = await updateShopScheduleAndServices({ schedule: fullSchedule, services: updatedServices });
     } else {
-      await dispatchBarberAction(
+      dispatchRes = await dispatchBarberAction(
         activeShopSlug,
         'update_shop_schedule',
         { schedule: fullSchedule, services: updatedServices },
@@ -369,7 +371,11 @@ const Dashboard = () => {
     }
     setIsScheduleEditorOpen(false);
     setIsServiceDurationsOpen(false);
-    showToast('✓ Horarios y tarifas actualizados en tu agenda, caja y web QR');
+    if (dispatchRes?.remoteSynced) {
+      showToast('✓ Horarios y tarifas guardados en la nube y actualizados en la web QR');
+    } else {
+      showToast('⚠️ Guardado en este dispositivo · pendiente de PIN o conexión para subir a la web QR');
+    }
   };
 
   const showToast = (msg) => {
@@ -980,30 +986,36 @@ const Dashboard = () => {
       );
     }
 
-    // Si es un cliente nuevo, crear su tarjeta 3D automáticamente con el estilo orientativo
+    // Si es un cliente nuevo, crear su tarjeta 3D automáticamente con el mismo ID determinista del servidor (cero duplicados)
     if (!apt.matchedClient && addClient) {
-      addClient({
-        name: apt.clientName,
-        phone: apt.clientPhone,
-        treatment: apt.serviceName || 'Skin Fade',
-        notes: `Nuevo por QR · Estilo orientativo pedido: ${
-          apt.indicativeStyle || 'Skin Fade'
-        }`,
-        treatments: [
-          {
-            id: Date.now(),
-            name: apt.serviceName || 'Reserva QR',
-            formula: apt.indicativeStyle || 'Pendiente de apuntar peines en primer corte',
-            notes: 'Creado automáticamente al aceptar su reserva por QR.',
-            date: new Date().toLocaleDateString('es-ES', {
-              day: '2-digit',
-              month: 'short',
-              year: 'numeric',
-            }),
-            timestamp: Date.now(),
-          },
-        ],
-      });
+      const serverClient = res?.serverData?.matchedClient;
+      addClient(
+        serverClient
+          ? serverClient
+          : {
+              id: `c-qr-${apt.id}`,
+              name: apt.clientName,
+              phone: apt.clientPhone,
+              treatment: apt.serviceName || 'Skin Fade',
+              notes: `Nuevo por QR · Estilo orientativo pedido: ${
+                apt.indicativeStyle || 'Skin Fade'
+              }`,
+              treatments: [
+                {
+                  id: `t-qr-${apt.id}`,
+                  name: apt.serviceName || 'Reserva QR',
+                  formula: apt.indicativeStyle || 'Pendiente de apuntar peines en primer corte',
+                  notes: 'Creado automáticamente al aceptar su reserva por QR.',
+                  date: new Date().toLocaleDateString('es-ES', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  }),
+                  timestamp: Date.now(),
+                },
+              ],
+            }
+      );
       showToast(
         `✓ Cita de ${apt.clientName} aceptada y su nueva Tarjeta 3D creada.`
       );
@@ -2086,6 +2098,23 @@ const Dashboard = () => {
                 </button>
               ))}
             </div>
+            {Array.isArray(activeShop?.services) && activeShop.services.length > 6 && (
+              <select
+                value={walkInForm.service}
+                onChange={(e) => setWalkInForm({ ...walkInForm, service: e.target.value })}
+                aria-label="Elegir cualquier servicio de la carta"
+                className="w-full sm:w-auto px-3 py-2 rounded-xl bg-[#0A0C0F] border border-[#262C3A] text-xs text-white"
+              >
+                {activeShop.services.map((s) => {
+                  const label = `${s.name} (${s.priceLabel || `${s.price}€`})`;
+                  return (
+                    <option key={s.id} value={label}>
+                      {label}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
           </div>
 
           {/* Barbero preferido */}

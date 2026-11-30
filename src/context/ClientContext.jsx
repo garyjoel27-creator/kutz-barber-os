@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { saveClientsToStorage, loadClientsFromStorage, safeGetItem, safeSetItem, STORAGE_KEYS } from '../lib/storage';
 import { ShopContext } from './ShopContext';
 import { DEFAULT_SHOP_SLUG, buildWhatsAppUrl, isPublicBookingPath } from '../lib/shopUtils';
-import { dispatchBarberAction, getShopStorageKeys } from '../lib/syncService';
+import { dispatchBarberAction, getShopStorageKeys, recordLocalDeletion } from '../lib/syncService';
 
 const ClientContext = createContext();
 
@@ -757,7 +757,12 @@ export const ClientProvider = ({ children }) => {
       treatments: Array.isArray(clientData?.treatments) ? clientData.treatments : [],
       updatedAt: now
     };
-    const nextList = [newClient, ...(clientsRef.current || [])];
+    const existingList = clientsRef.current || [];
+    const alreadyIdx = existingList.findIndex((c) => String(c.id) === String(newClient.id));
+    const nextList =
+      alreadyIdx !== -1
+        ? existingList.map((c, idx) => (idx === alreadyIdx ? { ...c, ...newClient } : c))
+        : [newClient, ...existingList];
     clientsRef.current = nextList;
     setClients(nextList);
     syncClientUpsert(newClient);
@@ -788,6 +793,7 @@ export const ClientProvider = ({ children }) => {
 
   const deleteClient = (clientId) => {
     if (!clientId) return;
+    recordLocalDeletion(activeShopSlug, clientId);
     const nextList = (clientsRef.current || []).filter((c) => String(c.id) !== String(clientId));
     clientsRef.current = nextList;
     setClients(nextList);

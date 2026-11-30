@@ -256,9 +256,9 @@ export default async function handler(request, context) {
         let matchedClient = normPhone ? clients.find(c => normalizePhone(c.phone) === normPhone) : null;
 
         if (!matchedClient) {
-          // Create fresh 3D client profile automatically
+          // Create fresh 3D client profile automatically with deterministic QR ID
           matchedClient = {
-            id: `c-${Date.now()}`,
+            id: `c-qr-${target.id}`,
             name: target.clientName,
             phone: target.clientPhone || target.phone,
             avatar: '',

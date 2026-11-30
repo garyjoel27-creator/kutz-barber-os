@@ -20,6 +20,7 @@ import {
   updateShopStatus as apiUpdateShopStatus,
   updateShopConfig as apiUpdateShopConfig,
   getLocalShopsIndex,
+  getOutbox,
   getEffectiveStorage,
   SYNC_STATUS
 } from '../lib/syncService';
@@ -209,11 +210,21 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
         if (!ok || !data || !data.success || !data.shop) return;
         setActiveShop((prev) => {
           const sameTenantPrev = prev?.slug === activeShopSlug ? prev : {};
-          const merged = { ...sameTenantPrev, ...data.shop, slug: activeShopSlug };
+          const pendingConfigEdit =
+            !isPublicRoute &&
+            typeof getOutbox === 'function' &&
+            getOutbox(activeShopSlug, storage).some((i) => i?.action === 'update_shop_schedule');
+          const localIsStrictlyNewer =
+            !isPublicRoute &&
+            Number(sameTenantPrev?.updatedAt || 0) > Number(data.shop?.updatedAt || 0);
+          const merged =
+            pendingConfigEdit || localIsStrictlyNewer
+              ? { ...data.shop, ...sameTenantPrev, slug: activeShopSlug }
+              : { ...sameTenantPrev, ...data.shop, slug: activeShopSlug };
           if (isPublicRoute) {
             delete merged.pin;
           } else {
-            // Preserve verified/private PIN when on private barber routes, neveroverwrite private config from public route
+            // Preserve verified/private PIN when on private barber routes, never overwrite private config from public route
             const privatePin = sameTenantPrev?.pin || resolvedPin || '';
             if (privatePin) merged.pin = privatePin;
             try {
@@ -619,6 +630,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
 
   const updateShopScheduleAndServices = useCallback(
     async (patch = {}) => {
+      const updatedAt = Date.now();
       setActiveShop((prev) => {
         if (!prev) return prev;
         const updated = {
@@ -626,7 +638,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
           ...(patch.schedule ? { schedule: patch.schedule } : {}),
           ...(Array.isArray(patch.services) ? { services: patch.services } : {}),
           ...(patch.walkInOpen !== undefined ? { walkInOpen: Boolean(patch.walkInOpen) } : {}),
-          updatedAt: Date.now()
+          updatedAt
         };
         try {
           storage.setItem(`kutz_${activeShopSlug}_config`, JSON.stringify(updated));
@@ -645,7 +657,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
           storage
         );
       }
-      return { success: true };
+      return { success: true, remoteSynced: false };
     },
     [activeShopSlug, resolvedPin, isPublicRoute, storage, customFetch]
   );

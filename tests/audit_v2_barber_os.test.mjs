@@ -12,7 +12,13 @@ import {
   getShopAppointments,
   resetMemoryStore,
 } from '../netlify/functions/lib/blobsClient.js';
-import { mergeSyncedClients } from '../src/lib/syncService.js';
+import {
+  mergeSyncedClients,
+  dispatchBarberAction,
+  getOutbox,
+  getLocalDeletedIds,
+  recordLocalDeletion,
+} from '../src/lib/syncService.js';
 import {
   resolveServicePrice,
   SHOP_JOSEH_CONFIG,
@@ -284,6 +290,239 @@ export function registerAuditV2BarberOsTests(runner) {
       expect(fs.existsSync(path.resolve(projectRoot, 'src/lib/firebase.js'))).toBe(false);
       const pkg = JSON.parse(fs.readFileSync(path.resolve(projectRoot, 'package.json'), 'utf8'));
       expect(pkg.dependencies?.firebase).toBeUndefined();
+    });
+
+    runner.it('AV2.9: Persistence — update_shop_schedule saves hours, edited prices & new services across GET /sync, /public-state & /booking', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+      const initial = await getShopConfig(slug);
+      const primaryBarberId = initial.barbers[0].id;
+      const updatedServices = [
+        ...initial.services.slice(0, 2).map((s, idx) => (idx === 0 ? { ...s, price: 33, durationMinutes: 45 } : s)),
+        { id: 'custom-vip-test', name: 'Ritual Barba Vapor', price: 24, durationMinutes: 30 },
+      ];
+
+      // Close Saturday (dow 6), open Monday earlier at 08:00 until 21:00, slotMinutes 45
+      const saveReq = makeRequest(`https://example.test/api/shops/${slug}/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+        body: {
+          action: 'update_shop_schedule',
+          payload: {
+            schedule: {
+              workDays: [1, 2, 3, 4, 5],
+              startHour: 8,
+              endHour: 21,
+              slotMinutes: 45,
+              hoursByDay: {
+                1: { openTime: '08:00', closeTime: '21:00' },
+                2: { openTime: '09:00', closeTime: '20:00' },
+                3: { openTime: '10:00', closeTime: '19:00' },
+                4: { openTime: '10:00', closeTime: '19:00' },
+                5: { openTime: '10:00', closeTime: '19:00' },
+              },
+            },
+            services: updatedServices,
+          },
+        },
+      });
+      const saveRes = await syncHandler(saveReq, { params: { shopSlug: slug } });
+      expect(saveRes.status).toBe(200);
+
+      // Re-fetch via GET /sync (simulating dashboard reload)
+      const syncGetRes = await syncHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/sync?pin=2023`),
+        { params: { shopSlug: slug } }
+      );
+      expect(syncGetRes.status).toBe(200);
+      const syncGetData = await syncGetRes.json();
+      expect(syncGetData.config.schedule.workDays).toEqual([1, 2, 3, 4, 5]);
+      expect(syncGetData.config.schedule.startHour).toBe(8);
+      expect(syncGetData.config.schedule.endHour).toBe(21);
+      expect(syncGetData.config.schedule.slotMinutes).toBe(45);
+      expect(syncGetData.config.services.length).toBe(3);
+      expect(syncGetData.config.services[0].price).toBe(33);
+      expect(syncGetData.config.services.some((s) => s.id === 'custom-vip-test' && s.price === 24)).toBe(true);
+
+      // Verify /public-state on newly closed Saturday (2026-12-05 -> UTC day 6)
+      const pubSatRes = await bookingHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/public-state?date=2026-12-05`),
+        { params: { shopSlug: slug } }
+      );
+      expect(pubSatRes.status).toBe(200);
+      const pubSatData = await pubSatRes.json();
+      expect(pubSatData.closedOnDate).toBe(true);
+      expect(pubSatData.shop.updatedAt > 0).toBe(true);
+      expect(pubSatData.shop.services.some((s) => s.id === 'custom-vip-test' && s.price === 24)).toBe(true);
+
+      // Booking on closed Saturday must fail with shop_closed_on_date
+      const satBookRes = await bookingHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            type: 'appointment',
+            clientName: 'Sábado Cerrado',
+            clientPhone: '611223344',
+            date: '2026-12-05',
+            timeSlot: '11:00',
+            barberId: primaryBarberId,
+            serviceId: 'custom-vip-test',
+            rgpdConsent: { acceptedPrivacy: true, policyVersion: '2026-04-v1' },
+          },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(satBookRes.status).toBe(400);
+      const satBookErr = await satBookRes.json();
+      expect(satBookErr.error).toBe('shop_closed_on_date');
+
+      // Booking on Monday (2026-12-07) at newly opened 08:30 with custom service must succeed (201)
+      const monBookRes = await bookingHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            type: 'appointment',
+            clientName: 'Lunes Temprano',
+            clientPhone: '655443322',
+            date: '2026-12-07',
+            timeSlot: '08:30',
+            barberId: primaryBarberId,
+            serviceId: 'custom-vip-test',
+            serviceName: 'Ritual Barba Vapor',
+            durationMinutes: 30,
+            rgpdConsent: { acceptedPrivacy: true, policyVersion: '2026-04-v1' },
+          },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(monBookRes.status).toBe(201);
+    });
+
+    runner.it('AV2.10: Persistence — empty-PIN never hits /sync (0 429 risk), deletedIds prevents resurrection, & deterministic QR client ID + client CRUD persist', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+
+      // 1. Empty PIN queues locally without invoking fetch (prevents 5-attempt 429 lockout)
+      const mem = new Map();
+      const mockStorage = {
+        getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+        setItem: (k, v) => mem.set(k, String(v)),
+        removeItem: (k) => mem.delete(k),
+      };
+      let fetchCalls = 0;
+      const countingFetch = async () => {
+        fetchCalls++;
+        return new Response('{}', { status: 401 });
+      };
+
+      const noPinRes = await dispatchBarberAction(
+        slug,
+        'upsert_client',
+        { client: { id: 'c-offline-1', name: 'Offline Safe', phone: '600111222' } },
+        '',
+        countingFetch,
+        mockStorage
+      );
+      expect(noPinRes.queued).toBe(true);
+      expect(noPinRes.remoteSynced).toBe(false);
+      expect(fetchCalls).toBe(0);
+      expect(getOutbox(slug, mockStorage).length).toBe(1);
+
+      // 2. Deleted tombstone prevents 5s poll resurrection
+      recordLocalDeletion(slug, 'c-deleted-forever', mockStorage);
+      const merged = mergeSyncedClients(
+        [
+          { id: 'c-deleted-forever', name: 'Fantasma', updatedAt: Date.now() },
+          { id: 'c-survivor', name: 'Activo', updatedAt: Date.now() },
+        ],
+        [],
+        [],
+        Date.now(),
+        getLocalDeletedIds(slug, mockStorage)
+      );
+      expect(merged.some((c) => c.id === 'c-deleted-forever')).toBe(false);
+      expect(merged.some((c) => c.id === 'c-survivor')).toBe(true);
+
+      // 3. Server client create + edit + delete round-trip & deterministic QR client ID
+      const upsertRes = await syncHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: {
+            action: 'upsert_client',
+            payload: { client: { id: 'c-real-1', name: 'Mario Inicial', phone: '622334455', avatar: 'data:image/jpeg;base64,ABC' } },
+          },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(upsertRes.status).toBe(200);
+
+      const editRes = await syncHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: {
+            action: 'upsert_client',
+            payload: { client: { id: 'c-real-1', name: 'Mario Editado VIP', phone: '622334455', avatar: 'data:image/jpeg;base64,ABC' } },
+          },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(editRes.status).toBe(200);
+
+      const afterEditGet = await (
+        await syncHandler(makeRequest(`https://example.test/api/shops/${slug}/sync?pin=2023`), { params: { shopSlug: slug } })
+      ).json();
+      expect(afterEditGet.clients.find((c) => c.id === 'c-real-1')?.name).toBe('Mario Editado VIP');
+
+      const delRes = await syncHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: { action: 'delete_client', payload: { clientId: 'c-real-1' } },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(delRes.status).toBe(200);
+      const afterDelGet = await (
+        await syncHandler(makeRequest(`https://example.test/api/shops/${slug}/sync?pin=2023`), { params: { shopSlug: slug } })
+      ).json();
+      expect(afterDelGet.clients.some((c) => c.id === 'c-real-1')).toBe(false);
+
+      // Deterministic QR client ID on approve
+      const cfg = await getShopConfig(slug);
+      const bookQr = await bookingHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: {
+            type: 'appointment',
+            clientName: 'Cliente QR Unico',
+            clientPhone: '677889900',
+            date: '2026-12-03',
+            timeSlot: '11:00',
+            barberId: cfg.barbers[0].id,
+            serviceId: cfg.services[0].id,
+            rgpdConsent: { acceptedPrivacy: true, policyVersion: '2026-04-v1' },
+          },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(bookQr.status).toBe(201);
+      const qrAptId = (await bookQr.json()).appointment.id;
+      const appQr = await syncHandler(
+        makeRequest(`https://example.test/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: { action: 'approve', payload: { appointmentId: qrAptId } },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(appQr.status).toBe(200);
+      const appQrJson = await appQr.json();
+      expect(appQrJson.matchedClient.id).toBe(`c-qr-${qrAptId}`);
     });
   });
 }

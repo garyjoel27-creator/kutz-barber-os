@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   GripHorizontal,
   GripVertical,
@@ -16,12 +17,10 @@ import {
 import { soundFx } from '../lib/soundFx';
 import { getShopLocalDateTime } from '../lib/shopUtils';
 
-const START_HOUR = 8;
-const END_HOUR = 22;
+const DEFAULT_START_HOUR = 8;
+const DEFAULT_END_HOUR = 22;
 const SNAP_MINUTES = 15;
 const ROW_HEIGHT = 22; // 22px per 15 min => 88px per hour
-const TOTAL_SLOTS = ((END_HOUR - START_HOUR) * 60) / SNAP_MINUTES;
-const CANVAS_HEIGHT = TOTAL_SLOTS * ROW_HEIGHT;
 
 const DURATION_CHIPS = [
   { mins: 15, label: '15m' },
@@ -41,8 +40,8 @@ function parseTimeToMinutes(timeStr) {
   return h * 60 + m;
 }
 
-function formatMinutesToTime(totalMins) {
-  const clamped = Math.max(START_HOUR * 60, Math.min(END_HOUR * 60, totalMins));
+function formatMinutesToTime(totalMins, startH = DEFAULT_START_HOUR, endH = DEFAULT_END_HOUR) {
+  const clamped = Math.max(startH * 60, Math.min(endH * 60, totalMins));
   const h = String(Math.floor(clamped / 60)).padStart(2, '0');
   const m = String(clamped % 60).padStart(2, '0');
   return `${h}:${m}`;
@@ -154,6 +153,11 @@ export default function VisualAgendaTimeline({
   onDelete,
   onOpenScheduleEditor,
 }) {
+  const startHour = Math.max(6, Math.min(DEFAULT_START_HOUR, Number(schedule?.startHour ?? DEFAULT_START_HOUR)));
+  const endHour = Math.min(23, Math.max(DEFAULT_END_HOUR, Number(schedule?.endHour ?? DEFAULT_END_HOUR)));
+  const totalSlots = ((endHour - startHour) * 60) / SNAP_MINUTES;
+  const canvasHeight = totalSlots * ROW_HEIGHT;
+
   const days = useMemo(() => buildUpcomingDays(7, shop), [shop]);
   const todayIso = days[0]?.iso;
   const [selectedDate, setSelectedDate] = useState(todayIso);
@@ -265,17 +269,17 @@ export default function VisualAgendaTimeline({
     if (selectedDate !== todayIso) return null;
     const localNow = getShopLocalDateTime(shop, new Date());
     const mins = localNow.totalMinutes;
-    if (mins < START_HOUR * 60 || mins > END_HOUR * 60) return null;
-    return ((mins - START_HOUR * 60) / SNAP_MINUTES) * ROW_HEIGHT;
-  }, [selectedDate, todayIso, shop, clockTick]);
+    if (mins < startHour * 60 || mins > endHour * 60) return null;
+    return ((mins - startHour * 60) / SNAP_MINUTES) * ROW_HEIGHT;
+  }, [selectedDate, todayIso, shop, clockTick, startHour, endHour]);
 
   const hoursList = useMemo(() => {
     const arr = [];
-    for (let h = START_HOUR; h < END_HOUR; h++) {
+    for (let h = startHour; h < endHour; h++) {
       arr.push(`${String(h).padStart(2, '0')}:00`);
     }
     return arr;
-  }, []);
+  }, [startHour, endHour]);
 
   const registerUndo = (apt, prevTimeSlot, prevDate, prevDuration) => {
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
@@ -357,13 +361,13 @@ export default function VisualAgendaTimeline({
   const currentSlotParts = useMemo(() => {
     const [hh = '10', mm = '00'] = String(quickSlot || '10:00').split(':');
     return {
-      hour: Math.max(START_HOUR, Math.min(END_HOUR - 1, parseInt(hh, 10) || 10)),
+      hour: Math.max(startHour, Math.min(endHour - 1, parseInt(hh, 10) || 10)),
       minute: QUARTER_CHIPS.includes(mm) ? mm : '00',
     };
-  }, [quickSlot]);
+  }, [quickSlot, startHour, endHour]);
 
   const setSlotHour = (newHour) => {
-    const clampedH = Math.max(START_HOUR, Math.min(END_HOUR - 1, newHour));
+    const clampedH = Math.max(startHour, Math.min(endHour - 1, newHour));
     soundFx.playClick();
     setQuickSlot(`${String(clampedH).padStart(2, '0')}:${currentSlotParts.minute}`);
   };
@@ -414,9 +418,9 @@ export default function VisualAgendaTimeline({
     const deltaMins = deltaSnaps * SNAP_MINUTES;
 
     if (dragState.mode === 'move') {
-      const maxStart = END_HOUR * 60 - dragState.initialDuration;
+      const maxStart = endHour * 60 - dragState.initialDuration;
       const nextStart = Math.max(
-        START_HOUR * 60,
+        startHour * 60,
         Math.min(maxStart, dragState.initialStartMins + deltaMins)
       );
       if (nextStart !== lastSnappedValRef.current) {
@@ -429,7 +433,7 @@ export default function VisualAgendaTimeline({
           : null
       );
     } else if (dragState.mode === 'resize') {
-      const maxDur = Math.min(240, END_HOUR * 60 - dragState.initialStartMins);
+      const maxDur = Math.min(240, endHour * 60 - dragState.initialStartMins);
       const nextDur = Math.max(
         15,
         Math.min(maxDur, dragState.initialDuration + deltaMins)
@@ -456,9 +460,9 @@ export default function VisualAgendaTimeline({
       (dragState.currentStartMins !== dragState.initialStartMins ||
         dragState.currentDuration !== dragState.initialDuration);
 
-    const prevTimeSlot = formatMinutesToTime(dragState.initialStartMins);
+    const prevTimeSlot = formatMinutesToTime(dragState.initialStartMins, startHour, endHour);
     const prevDuration = dragState.initialDuration;
-    const finalTimeSlot = formatMinutesToTime(dragState.currentStartMins);
+    const finalTimeSlot = formatMinutesToTime(dragState.currentStartMins, startHour, endHour);
     const finalDuration = dragState.currentDuration;
 
     setDragState(null);
@@ -695,7 +699,7 @@ export default function VisualAgendaTimeline({
         >
           <div
             className="relative w-full"
-            style={{ height: `${CANVAS_HEIGHT}px` }}
+            style={{ height: `${canvasHeight}px` }}
           >
             {/* Rejilla de horas tocables */}
             {hoursList.map((hourLabel, idx) => {
@@ -750,13 +754,13 @@ export default function VisualAgendaTimeline({
                 : Math.max(15, Number(apt.durationMinutes) || 60);
 
               const topPx =
-                ((startMins - START_HOUR * 60) / SNAP_MINUTES) * ROW_HEIGHT;
+                ((startMins - startHour * 60) / SNAP_MINUTES) * ROW_HEIGHT;
               const rawHeightPx = (duration / SNAP_MINUTES) * ROW_HEIGHT;
               const heightPx = Math.max(ROW_HEIGHT * 1.45, rawHeightPx);
               const isCompactSlot = duration <= 20;
 
-              const displayStart = formatMinutesToTime(startMins);
-              const displayEnd = formatMinutesToTime(startMins + duration);
+              const displayStart = formatMinutesToTime(startMins, startHour, endHour);
+              const displayEnd = formatMinutesToTime(startMins + duration, startHour, endHour);
               const isPending =
                 apt.status === 'pending' || apt.status === 'expired';
               const isBlock = Boolean(apt.isBlock);
@@ -926,11 +930,12 @@ export default function VisualAgendaTimeline({
       </div>
 
       {/* =================================================================== */}
-      {/* BOTTOM SHEET / MODAL TÁCTIL CENTRADO (NUNCA FUERA DE PANTALLA)      */}
+      {/* BOTTOM SHEET / MODAL TÁCTIL CENTRADO (PORTAL -> SIEMPRE EN PANTALLA)*/}
       {/* =================================================================== */}
-      {modalMode && (
+      {modalMode && (() => {
+        const agendaModal = (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
+          className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
           onClick={() => setModalMode(null)}
         >
           <div
@@ -1111,7 +1116,9 @@ export default function VisualAgendaTimeline({
             </div>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(agendaModal, document.body) : agendaModal;
+      })()}
     </div>
   );
 }

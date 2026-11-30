@@ -375,8 +375,212 @@ async function runVerification() {
       true,
       `Tactile agenda modal must be 100% inside viewport (got top=${agendaModalMetrics.top}, bottom=${agendaModalMetrics.bottom})`
     );
+
+    // =========================================================================
+    // 4. PERSISTENCE ACROSS RELOAD: HORARIOS, TARIFAS -> QR PORTAL -> CLIENTES CRUD
+    // =========================================================================
+    console.log('4. Testing Reload Persistence (Horarios, Precios, Servicios -> QR Portal -> Clientes CRUD)...');
+    await josePage.goto(`${baseUrl}/?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
+
+    await josePage.waitForSelector('[data-testid="open-schedule-services-btn"]');
+    await josePage.click('[data-testid="open-schedule-services-btn"]');
+    await josePage.waitForSelector('[data-testid="schedule-services-modal"]');
+
+    // Toggle Domingo open & select "Cada 45 min"
+    const domResult = await josePage.evaluate(() => {
+      const domBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.getAttribute('title') || '').startsWith('Domingo:')
+      );
+      const min45Btn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Cada 45 min')
+      );
+      if (domBtn && domBtn.textContent.includes('OFF')) domBtn.click();
+      if (min45Btn) min45Btn.click();
+      return Boolean(domBtn && min45Btn);
+    });
+    assert.strictEqual(domResult, true, 'Must toggle Domingo & select Cada 45 min');
+
+    // Switch to Carta y Precios, bump first service price by +2€, and add a new service
+    await josePage.click('[data-testid="tab-services"]');
+    await josePage.waitForSelector('[data-testid="add-service-btn"]');
+
+    const firstPriceMeta = await josePage.evaluate(() => {
+      const modal = document.querySelector('[data-testid="schedule-services-modal"]');
+      const priceInput = modal.querySelector('input[aria-label^="Precio de "]');
+      const plusBtn = modal.querySelector('button[aria-label="Subir precio"]');
+      const initialVal = Number(priceInput?.value || 0);
+      if (plusBtn) {
+        plusBtn.click();
+        plusBtn.click();
+      }
+      return {
+        label: priceInput?.getAttribute('aria-label') || '',
+        expectedPrice: initialVal + 2
+      };
+    });
+
+    await josePage.click('[data-testid="add-service-btn"]');
+    await josePage.waitForSelector('input[placeholder*="Corte + Barba"]');
+    await josePage.click('input[placeholder*="Corte + Barba"]', { clickCount: 3 });
+    await josePage.type('input[placeholder*="Corte + Barba"]', 'Masaje Capilar Express');
+    await josePage.click('form input[type="number"]', { clickCount: 3 });
+    await josePage.type('form input[type="number"]', '19');
+    await josePage.evaluate(() => {
+      const addSubmit = Array.from(document.querySelectorAll('button[type="submit"]')).find((b) =>
+        b.textContent.includes('Añadir a la carta')
+      );
+      addSubmit?.click();
+    });
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Save to localStorage + Blobs (/sync)
+    await josePage.click('[data-testid="save-schedule-services-btn"]');
+    await new Promise((r) => setTimeout(r, 500));
+
+    // Hard reload and verify Schedule + Edited Price + New Service survived!
+    await josePage.reload({ waitUntil: 'networkidle0' });
+    await new Promise((r) => setTimeout(r, 350));
+    await josePage.click('[data-testid="open-schedule-services-btn"]');
+    await josePage.waitForSelector('[data-testid="schedule-services-modal"]');
+
+    const persistedSchedule = await josePage.evaluate(() => {
+      const domBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.getAttribute('title') || '').startsWith('Domingo:')
+      );
+      const has6Days = document.body.textContent.includes('Horarios (');
+      const active45 = Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent.includes('Cada 45 min') && b.className.includes('bg-[#10B981]')
+      );
+      return {
+        domOpen: Boolean(domBtn && domBtn.textContent.includes('ON')),
+        has45Min: Boolean(active45),
+        has6Days
+      };
+    });
+    assert.strictEqual(persistedSchedule.domOpen, true, 'Domingo ON must persist after browser reload');
+    assert.strictEqual(persistedSchedule.has45Min, true, 'Cada 45 min must persist after browser reload');
+
+    await josePage.click('[data-testid="tab-services"]');
+    await new Promise((r) => setTimeout(r, 150));
+    const persistedServices = await josePage.evaluate((expectedLabel, expectedVal) => {
+      const modal = document.querySelector('[data-testid="schedule-services-modal"]');
+      const firstInput = modal?.querySelector(`input[aria-label="${expectedLabel}"]`);
+      const textInputs = modal ? Array.from(modal.querySelectorAll('input[type="text"]')).map((i) => i.value) : [];
+      return {
+        firstPriceAfterReload: Number(firstInput?.value || 0),
+        hasNewService: textInputs.includes('Masaje Capilar Express'),
+        expectedVal
+      };
+    }, firstPriceMeta.label, firstPriceMeta.expectedPrice);
+
+    assert.strictEqual(
+      persistedServices.firstPriceAfterReload,
+      firstPriceMeta.expectedPrice,
+      `Edited service price (${firstPriceMeta.expectedPrice}€) must persist after reload (got ${persistedServices.firstPriceAfterReload})`
+    );
+    assert.strictEqual(persistedServices.hasNewService, true, 'Newly added service must persist after reload');
+
+    await josePage.click('[aria-label="Cerrar horarios y tarifas"]');
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Verify customer QR portal (/r/joseh-barber) renders updated service & price
+    await josePage.goto(`${baseUrl}/r/joseh-barber`, { waitUntil: 'networkidle0' });
+    const qrPortalUpdated = await josePage.evaluate((expectedPrice) => {
+      const txt = document.body.textContent || '';
+      return {
+        hasNewService: txt.includes('Masaje Capilar Express'),
+        hasNewPrice19: txt.includes('19€'),
+        hasUpdatedPrice: txt.includes(`${expectedPrice}€`)
+      };
+    }, firstPriceMeta.expectedPrice);
+    assert.strictEqual(qrPortalUpdated.hasNewService && qrPortalUpdated.hasNewPrice19, true, 'Public QR portal /r/joseh-barber must show newly saved service & 19€ price');
+    assert.strictEqual(qrPortalUpdated.hasUpdatedPrice, true, 'Public QR portal /r/joseh-barber must show incremented service price');
+
+    // Verify Client Create -> Reload -> Edit -> Reload -> Delete (No Resurrection) -> Reload
+    await josePage.goto(`${baseUrl}/clients?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
+    await new Promise((r) => setTimeout(r, 300));
+    await josePage.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Nuevo Cliente'));
+      btn?.click();
+    });
+    await josePage.waitForSelector('input[placeholder="Ej. Carlos Pérez"]');
+    await josePage.click('input[placeholder="Ej. Carlos Pérez"]', { clickCount: 3 });
+    await josePage.type('input[placeholder="Ej. Carlos Pérez"]', 'Cliente Persistencia UI');
+    await josePage.click('input[type="tel"]', { clickCount: 3 });
+    await josePage.type('input[type="tel"]', '612998877');
+    await josePage.evaluate(() => {
+      const saveBtn = Array.from(document.querySelectorAll('button[type="submit"]')).find((b) =>
+        b.textContent.includes('Guardar cliente')
+      );
+      saveBtn?.click();
+    });
+    await new Promise((r) => setTimeout(r, 500));
+
+    // Reload /clients & verify client survived
+    await josePage.reload({ waitUntil: 'networkidle0' });
+    await new Promise((r) => setTimeout(r, 350));
+    const clientCreated = await josePage.evaluate(() => document.body.textContent.includes('Cliente Persistencia UI'));
+    assert.strictEqual(clientCreated, true, 'Newly created client must survive reload');
+
+    // Open client's profile & edit name
+    await josePage.evaluate(() => {
+      const openBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Abrir ficha completa')
+      );
+      openBtn?.click();
+    });
+    await josePage.waitForSelector('[data-testid="edit-client-btn"]');
+    await josePage.click('[data-testid="edit-client-btn"]');
+    await josePage.waitForSelector('input[placeholder="Ej. Carlos Pérez"]');
+    await josePage.click('input[placeholder="Ej. Carlos Pérez"]', { clickCount: 3 });
+    await josePage.type('input[placeholder="Ej. Carlos Pérez"]', 'Cliente Editado VIP');
+    await josePage.evaluate(() => {
+      const saveBtn = Array.from(document.querySelectorAll('button[type="submit"]')).find((b) =>
+        b.textContent.includes('Guardar cambios')
+      );
+      saveBtn?.click();
+    });
+    await new Promise((r) => setTimeout(r, 500));
+
+    // Reload profile & confirm edited name survived
+    await josePage.reload({ waitUntil: 'networkidle0' });
+    await new Promise((r) => setTimeout(r, 350));
+    const clientEdited = await josePage.evaluate(() => document.body.textContent.includes('Cliente Editado VIP'));
+    assert.strictEqual(clientEdited, true, 'Edited client name must survive reload');
+
+    // Delete via Privacidad & RGPD -> Derecho de Supresión -> Confirmar borrado -> Reload
+    await josePage.evaluate(() => {
+      const rgpdTab = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Privacidad & RGPD')
+      );
+      rgpdTab?.click();
+    });
+    await josePage.waitForSelector('[data-testid="arsopol-panel"]');
+    await josePage.evaluate(() => {
+      const delBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Derecho de Supresión')
+      );
+      delBtn?.click();
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    await josePage.evaluate(() => {
+      const confirmBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Confirmar borrado')
+      );
+      confirmBtn?.click();
+    });
+    await new Promise((r) => setTimeout(r, 500));
+
+    // Reload /clients & verify deleted client stayed deleted (no resurrection!)
+    await josePage.reload({ waitUntil: 'networkidle0' });
+    await new Promise((r) => setTimeout(r, 350));
+    const clientResurrected = await josePage.evaluate(() =>
+      document.body.textContent.includes('Cliente Editado VIP') || document.body.textContent.includes('Cliente Persistencia UI')
+    );
+    assert.strictEqual(clientResurrected, false, 'Deleted client must NOT resurrect after reload');
+
     await josePage.close();
-    console.log(`   ✔ PASS: José's Hub has 1 real chair (José), 0€ clean cashier, 0 fake Madrid data, and centered tactile modal (top=${agendaModalMetrics.top}px, bottom=${agendaModalMetrics.bottom}px).`);
+    console.log(`   ✔ PASS: José's Hub has 1 real chair (José), 0€ clean cashier, centered modal (top=${agendaModalMetrics.top}px), AND 100% reload persistence across Horarios, Tarifas, QR Portal & Clientes CRUD.`);
 
     console.log('\n=======================================================================');
     console.log('ALL PUPPETEER MOBILE & MULTI-TENANT EMPIRICAL VERIFICATIONS PASSED!');

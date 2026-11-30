@@ -294,6 +294,8 @@ export default async function handler(request, context) {
         status: shop.status || 'active',
         themeId: shop.themeId || 'urban-emerald',
         walkInOpen: shop.walkInOpen !== false,
+        configVersion: shop.configVersion || 1,
+        updatedAt: shop.updatedAt || 0,
         description: shop.description || '',
         instagramBarber: shop.instagramBarber || '',
         instagramSalon: shop.instagramSalon || '',

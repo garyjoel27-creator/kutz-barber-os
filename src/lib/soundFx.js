@@ -127,11 +127,68 @@ class SoundFXEngine {
       // Graceful silence
     }
   }
+
+  /**
+   * Warm Positive Chime (save / confirm / approval feedback).
+   */
+  playSuccess() {
+    try {
+      this.init();
+      if (this.ctx) {
+        const t0 = this.ctx.currentTime;
+        const notes = [587.33, 880];
+        notes.forEach((freq, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          const start = t0 + idx * 0.07;
+          const dur = idx === 0 ? 0.09 : 0.14;
+          osc.frequency.setValueAtTime(freq, start);
+          gain.gain.setValueAtTime(0.05, start);
+          gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(start);
+          osc.stop(start + dur);
+        });
+      }
+      this.triggerHaptic(14);
+    } catch {
+      // Graceful silence
+    }
+  }
+
+  /**
+   * Gentle Alert Tone (warning / delete / pause confirmation).
+   */
+  playAlert() {
+    try {
+      this.init();
+      if (this.ctx) {
+        const t0 = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(420, t0);
+        gain.gain.setValueAtTime(0.045, t0);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.12);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.12);
+      }
+      this.triggerHaptic(12);
+    } catch {
+      // Graceful silence
+    }
+  }
 }
 
 export const soundFx = new SoundFXEngine();
 export const triggerHaptic = (duration = 10) => soundFx.triggerHaptic(duration);
 export const playFlip = () => soundFx.playFlip();
 export const playClick = () => soundFx.playClick();
+export const playSuccess = () => soundFx.playSuccess();
+export const playAlert = () => soundFx.playAlert();
 
 export default soundFx;

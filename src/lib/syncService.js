@@ -66,8 +66,27 @@ export function getShopStorageKeys(shopSlug = DEFAULT_SHOP_SLUG) {
     CONFIG: `kutz_${slug}_config`,
     OUTBOX: `kutz_${slug}_outbox`,
     LAST_SYNC: `kutz_${slug}_last_sync`,
-    SALES: `kutz_${slug}_daily_sales_v2`
+    SALES: `kutz_${slug}_daily_sales_v2`,
+    DELETED_IDS: `kutz_${slug}_deleted_ids`
   };
+}
+
+export function getLocalDeletedIds(shopSlug = DEFAULT_SHOP_SLUG, customStorage = null) {
+  const storage = getEffectiveStorage(customStorage);
+  const keys = getShopStorageKeys(shopSlug);
+  const parsed = safeGetItem(keys.DELETED_IDS, [], storage);
+  return Array.isArray(parsed) ? parsed.map(String) : [];
+}
+
+export function recordLocalDeletion(shopSlug = DEFAULT_SHOP_SLUG, id, customStorage = null) {
+  if (!id) return;
+  const storage = getEffectiveStorage(customStorage);
+  const keys = getShopStorageKeys(shopSlug);
+  const existing = getLocalDeletedIds(shopSlug, storage);
+  const strId = String(id);
+  if (!existing.includes(strId)) {
+    safeSetItem(keys.DELETED_IDS, [...existing.slice(-200), strId], storage);
+  }
 }
 
 /**
@@ -93,12 +112,12 @@ export function mergeSyncedSales(remoteSales, localSales) {
  * Safely merges remote and local client cards by ID & timestamp so 5s polling
  * never wipes newly created local clients or in-flight avatar/photo uploads.
  */
-export function mergeSyncedClients(remoteClients, localClients, outbox = [], now = Date.now()) {
+export function mergeSyncedClients(remoteClients, localClients, outbox = [], now = Date.now(), deletedIds = []) {
   const remoteList = Array.isArray(remoteClients) ? remoteClients : [];
   const localList = Array.isArray(localClients) ? localClients : [];
   const outboxList = Array.isArray(outbox) ? outbox : [];
 
-  const pendingDeletes = new Set();
+  const pendingDeletes = new Set((Array.isArray(deletedIds) ? deletedIds : []).map(String));
   const pendingUpserts = new Set();
   for (const item of outboxList) {
     if (item?.action === 'delete_client') {
@@ -435,6 +454,7 @@ export async function flushOutbox(shopSlug = DEFAULT_SHOP_SLUG, pin = '', custom
   const storage = getEffectiveStorage(customStorage);
   const outbox = getOutbox(shopSlug, storage);
   if (outbox.length === 0) return { processed: 0, remaining: 0, errors: [] };
+  if (!pin) return { processed: 0, remaining: outbox.length, errors: ['PIN pending'] };
   if (!isNavigatorOnline()) return { processed: 0, remaining: outbox.length, errors: ['Offline'] };
 
   const fetcher = customFetch || (typeof fetch !== 'undefined' ? fetch : null);
@@ -570,16 +590,36 @@ export async function syncShopData(shopSlug = DEFAULT_SHOP_SLUG, pin = '', optio
   if (remoteResult.success && remoteResult.data) {
     const remote = remoteResult.data;
     const currentLocal = loadLocalShopState(shopSlug, storage);
-    const { updatedAppointments } = cleanExpiredHolds(remote.appointments || []);
-    const baseCfg = remote.config || getDefaultShopConfig(shopSlug);
-    const mergedSales = mergeSyncedSales(remote.dailySales, currentLocal.dailySales);
+    const deletedIds = getLocalDeletedIds(shopSlug, storage);
+    const deletedSet = new Set(deletedIds);
     const pendingOutbox = getOutbox(shopSlug, storage);
-    const mergedClients = mergeSyncedClients(remote.clients, currentLocal.clients, pendingOutbox);
+    const pendingAptAddIds = new Set(
+      pendingOutbox
+        .filter((i) => i?.action === 'add_appointment' && i?.payload?.id)
+        .map((i) => String(i.payload.id))
+    );
+    const { updatedAppointments: cleanedRemoteApts } = cleanExpiredHolds(
+      (remote.appointments || []).filter((a) => !deletedSet.has(String(a?.id)))
+    );
+    const mergedAppointments = [...cleanedRemoteApts];
+    for (const la of currentLocal.appointments || []) {
+      if (la?.id && pendingAptAddIds.has(String(la.id)) && !deletedSet.has(String(la.id))) {
+        if (!mergedAppointments.some((a) => String(a.id) === String(la.id))) {
+          mergedAppointments.push(la);
+        }
+      }
+    }
+    const baseCfg = remote.config || getDefaultShopConfig(shopSlug);
+    const hasPendingConfig = pendingOutbox.some((i) => i?.action === 'update_shop_schedule');
+    const localCfgNewer = Number(currentLocal.config?.updatedAt || 0) > Number(baseCfg.updatedAt || 0);
+    const chosenCfg = hasPendingConfig || localCfgNewer ? { ...baseCfg, ...(currentLocal.config || {}) } : baseCfg;
+    const mergedSales = mergeSyncedSales(remote.dailySales, currentLocal.dailySales);
+    const mergedClients = mergeSyncedClients(remote.clients, currentLocal.clients, pendingOutbox, Date.now(), deletedIds);
 
     const mergedSnapshot = {
       shopSlug,
-      config: pin ? { ...baseCfg, pin: baseCfg.pin || pin } : baseCfg,
-      appointments: updatedAppointments,
+      config: pin ? { ...chosenCfg, pin: chosenCfg.pin || pin } : chosenCfg,
+      appointments: mergedAppointments,
       queue: remote.queue || [],
       clients: mergedClients,
       dailySales: mergedSales,
@@ -717,6 +757,7 @@ export async function dispatchBarberAction(
     });
   } else if (action === 'delete_appointment') {
     const appointmentId = payload?.appointmentId || payload?.id;
+    recordLocalDeletion(shopSlug, appointmentId, storage);
     local.appointments = local.appointments.filter(apt => String(apt.id) !== String(appointmentId));
     localUpdated = true;
   } else if (action === 'upsert_client') {
@@ -732,6 +773,7 @@ export async function dispatchBarberAction(
     }
   } else if (action === 'delete_client') {
     const clientId = payload?.clientId || payload?.id;
+    recordLocalDeletion(shopSlug, clientId, storage);
     local.clients = local.clients.filter(c => String(c.id) !== String(clientId));
     localUpdated = true;
   } else if (action === 'record_sale') {
@@ -767,7 +809,8 @@ export async function dispatchBarberAction(
         : {}),
       ...(Array.isArray(payload?.services) ? { services: payload.services } : {}),
       ...(payload?.walkInOpen !== undefined ? { walkInOpen: Boolean(payload.walkInOpen) } : {}),
-      ...(typeof payload?.themeId === 'string' && payload.themeId.trim() ? { themeId: payload.themeId.trim() } : {})
+      ...(typeof payload?.themeId === 'string' && payload.themeId.trim() ? { themeId: payload.themeId.trim() } : {}),
+      updatedAt: Date.now()
     };
     localUpdated = true;
   }
@@ -776,11 +819,12 @@ export async function dispatchBarberAction(
     saveLocalShopState(shopSlug, local, storage);
   }
 
-  // 2. Attempt remote dispatch
+  // 2. Attempt remote dispatch (NEVER hammer /sync with an empty PIN -> prevents 429 lockout)
   let remoteSynced = false;
+  let serverData = null;
   const fetcher = customFetch || (typeof fetch !== 'undefined' ? fetch : null);
 
-  if (isNavigatorOnline() && fetcher) {
+  if (isNavigatorOnline() && fetcher && pin) {
     try {
       const response = await fetcher(`/api/shops/${encodeURIComponent(shopSlug)}/sync`, {
         method: 'POST',
@@ -793,6 +837,7 @@ export async function dispatchBarberAction(
 
       if (response.ok) {
         remoteSynced = true;
+        serverData = await response.json().catch(() => null);
       } else {
         addToOutbox(shopSlug, action, payload, storage);
       }
@@ -807,6 +852,8 @@ export async function dispatchBarberAction(
     success: true,
     localUpdated,
     remoteSynced,
+    queued: !remoteSynced,
+    serverData,
     data: local
   };
 }
