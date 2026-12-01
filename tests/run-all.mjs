@@ -14,6 +14,7 @@ import { registerM2MultiShopTests } from './m2_multishop_superadmin.test.mjs';
 import { registerPilar1To6VerificationTests } from './pilar1_6_verification.test.mjs';
 import { registerBlock1LegalSecurityTests } from './block1_legal_security.test.mjs';
 import { registerAuditV2BarberOsTests } from './audit_v2_barber_os.test.mjs';
+import { registerProductionHardeningTests } from './production_hardening.test.mjs';
 
 async function main() {
   const runner = new TestRunner('KUTZ // BARBER OS Master E2E Suite');
@@ -50,6 +51,9 @@ async function main() {
 
   console.log('Loading Audit V2 Pure Barbershop, Photo-to-EMR & Full-Stack Fixes Suite...');
   registerAuditV2BarberOsTests(runner);
+
+  console.log('Loading Production Hardening (Auth, Owner PIN, Media Blobs, ETag 304, 14-Day Backups)...');
+  registerProductionHardeningTests(runner);
 
   const result = await runner.execute();
 

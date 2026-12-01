@@ -21,6 +21,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/shops/:shopSlug/media/:mediaId"
+  to = "/.netlify/functions/sync?shopSlug=:shopSlug&mediaId=:mediaId"
+  status = 200
+
+[[redirects]]
   from = "/api/shops/:shopSlug/sync"
   to = "/.netlify/functions/sync?shopSlug=:shopSlug"
   status = 200
@@ -56,4 +61,5 @@
   [headers.values]
     Access-Control-Allow-Origin = "*"
     Access-Control-Allow-Methods = "GET, POST, PUT, DELETE, OPTIONS"
-    Access-Control-Allow-Headers = "Content-Type, Authorization, x-shop-pin, x-admin-key"
+    Access-Control-Allow-Headers = "Content-Type, Authorization, x-shop-pin, x-admin-key, If-None-Match"
+    Access-Control-Expose-Headers = "ETag"

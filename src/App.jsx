@@ -5,6 +5,7 @@ import Clients from './pages/Clients';
 import ClientProfile from './pages/ClientProfile';
 import SuperAdminView from './pages/SuperAdminView';
 import PublicBookingView from './pages/PublicBookingView';
+import TenantLoginView from './pages/TenantLoginView';
 import { ShopProvider } from './context/ShopContext';
 import { ClientProvider } from './context/ClientContext';
 
@@ -18,8 +19,9 @@ function App() {
             <Route path="/reservar" element={<PublicBookingView />} />
             <Route path="/r/:shopSlug" element={<PublicBookingView />} />
 
-            {/* Standalone Super-Admin Management Panel */}
+            {/* Standalone Super-Admin & Tenant Login Panels */}
             <Route path="/admin" element={<SuperAdminView />} />
+            <Route path="/entrar" element={<TenantLoginView />} />
 
             {/* Private Barber Hub Core Routes */}
             <Route path="/" element={<Layout />}>

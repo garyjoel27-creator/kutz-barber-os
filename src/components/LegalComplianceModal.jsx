@@ -11,6 +11,13 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 
+const LEGAL_HOLDER = {
+  name: import.meta.env.VITE_LEGAL_HOLDER_NAME || 'KUTZ Barber OS — Proveedor SaaS',
+  nif: import.meta.env.VITE_LEGAL_NIF || 'Disponible bajo solicitud contractual (DPA)',
+  address: import.meta.env.VITE_LEGAL_ADDRESS || 'España (UE)',
+  email: import.meta.env.VITE_LEGAL_EMAIL || 'soporte@kutzbarber.es',
+};
+
 function buildDpaDraftText({ shopName, shopSlug, shopAddress, shopPhone, formattedDate }) {
   return `CONTRATO DE ENCARGO DEL TRATAMIENTO DE DATOS PERSONALES (ART. 28 RGPD)
 ======================================================================
@@ -22,15 +29,15 @@ Fecha de emisión del borrador: ${formattedDate}
 A) RESPONSABLE DEL TRATAMIENTO (EL ESTABLECIMIENTO):
    - Nombre comercial / Salón: ${shopName}
    - Identificador de entorno (slug): ${shopSlug}
-   - Dirección: ${shopAddress || '[Completar dirección fiscal del establecimiento]'}
-   - Teléfono: ${shopPhone || '[Completar teléfono]'}
-   - NIF / CIF: [Completar NIF/CIF del establecimiento]
+   - Dirección: ${shopAddress || 'Dirección registrada del establecimiento'}
+   - Teléfono: ${shopPhone || 'Teléfono registrado'}
+   - NIF / CIF: A cumplimentar en la firma por el establecimiento
 
 B) ENCARGADO DEL TRATAMIENTO (PROVEEDOR TECNOLÓGICO):
-   - Titular / Razón Social: [NOMBRE O RAZÓN SOCIAL DEL TITULAR DE KUTZ BARBER OS]
-   - NIF / CIF: [NIF/CIF DEL PROVEEDOR]
-   - Domicilio fiscal: [DOMICILIO FISCAL EN ESPAÑA / UE]
-   - Correo de contacto RGPD: [EMAIL LEGAL / PRIVACIDAD]
+   - Titular / Razón Social: ${LEGAL_HOLDER.name}
+   - NIF / CIF: ${LEGAL_HOLDER.nif}
+   - Domicilio fiscal: ${LEGAL_HOLDER.address}
+   - Correo de contacto RGPD: ${LEGAL_HOLDER.email}
 
 2. OBJETO Y DURACIÓN DEL ENCARGO
 --------------------------------
@@ -47,8 +54,8 @@ El Encargado presta al Responsable el servicio SaaS de gestión de citas QR, col
 ----------------------------------------------
 a) Tratar los datos personales únicamente siguiendo instrucciones documentadas del Responsable.
 b) Garantizar el deber de confidencialidad de las personas autorizadas.
-c) Aplicar medidas técnicas y organizativas de seguridad (Art. 32 RGPD): cifrado en tránsito (HTTPS/TLS), aislamiento multi-inquilino por establecimiento, protección anti fuerza bruta sobre PIN (bloqueo 15 min tras 5 intentos fallidos) y registro de auditoría de operaciones sensibles.
-d) Asistir al Responsable en la atención de derechos ARSOPOL (Acceso, Rectificación, Supresión, Oposición, Portabilidad en JSON y Limitación) mediante herramientas integradas en la ficha del cliente.
+c) Aplicar medidas técnicas y organizativas de seguridad (Art. 32 RGPD): cifrado en tránsito (HTTPS/TLS), aislamiento multi-inquilino por establecimiento, almacenamiento segregado de fotografías privadas servidas exclusivamente mediante URLs firmadas con HMAC-SHA256, bloqueo independiente por PIN de Dueño para Caja y Comisiones, protección anti fuerza bruta (bloqueo 15 min tras 5 intentos fallidos), copias de seguridad diarias automáticas en la nube (retención rotativa de 14 días) y registro de auditoría de operaciones sensibles.
+d) Asistir al Responsable en la atención de derechos ARSOPOL (Acceso, Rectificación, Supresión física inmediata de fichas y sus fotografías asociadas bajo Art. 17 RGPD, Oposición, Portabilidad en JSON bajo Art. 20 RGPD y Limitación).
 e) Notificar al Responsable cualquier violación de la seguridad de los datos personales sin dilación indebida (máximo 48 horas desde su conocimiento) para facilitar, en su caso, la notificación a la AEPD en plazo de 72 horas.
 f) A la finalización del servicio, poner a disposición del Responsable la exportación de datos y proceder a su supresión segura salvo obligación legal de conservación.
 
@@ -56,9 +63,9 @@ f) A la finalización del servicio, poner a disposición del Responsable la expo
 -------------------------------------------------------------
 El Responsable autoriza el uso de la infraestructura cloud de Netlify, Inc. (alojamiento web, funciones serverless y almacenamiento Netlify Blobs), entidad adherida al Marco de Privacidad de Datos UE-EE. UU. (EU-US Data Privacy Framework) con cláusulas contractuales tipo vigentes.
 
-6. EXENCIÓN FISCAL (VERIFACTU / RD 1007/2023)
----------------------------------------------
-Las utilidades de control interno de caja y reparto de comisiones tienen finalidad estrictamente operativa interna y NO constituyen un sistema informático de facturación (SIF) ni emiten facturas o tickets fiscales válidos ante la AEAT.
+6. EXENCIÓN FISCAL (VERIFACTU / RD 1007/2023 Y RDL 43/2026)
+------------------------------------------------------------
+Las utilidades de control interno de caja y reparto de comisiones tienen finalidad estrictamente operativa interna y NO constituyen un sistema informático de facturación (SIF) ni emiten facturas o tickets fiscales válidos ante la AEAT, con independencia del calendario reglamentario (ampliado hasta el 6 de octubre de 2028 para pymes y autónomos conforme al Real Decreto-ley 43/2026, BOE 25/11/2026).
 
 FIRMAS (Borrador listo para firma digital o manuscrita)
 -------------------------------------------------------
@@ -238,6 +245,7 @@ export default function LegalComplianceModal({
                     <li><strong className="text-white">Finalidad:</strong> Gestión de reservas de citas, turnos en sala de espera, ficha técnica de preferencias de corte/barbería y atención al cliente.</li>
                     <li><strong className="text-white">Legitimación:</strong> Ejecución de la relación de servicio (Art. 6.1.b RGPD) y consentimiento explícito del interesado (Art. 6.1.a y Art. 9.2.a RGPD para notas de sensibilidad de piel/alergias y fotografías).</li>
                     <li><strong className="text-white">Destinatarios y transferencias:</strong> No se ceden datos a terceros salvo obligación legal. Infraestructura tecnológica segura operada sobre Netlify (adherida al marco EU-US Data Privacy Framework).</li>
+                    <li><strong className="text-white">Seguridad Art. 32 RGPD y Copias:</strong> Fotografías alojadas en blobs privados independientes accesibles solo mediante enlaces firmados HMAC-SHA256 vinculados al establecimiento (con borrado físico inmediato al suprimir la ficha bajo Art. 17 RGPD), acceso a Caja protegido por PIN exclusivo de dueño, bloqueo anti fuerza bruta (429) y copias de seguridad diarias automáticas (14 días).</li>
                     <li><strong className="text-white">Conservación:</strong> Mientras se mantenga la relación activa con el establecimiento o hasta que el cliente solicite la supresión, respetando los plazos legales de prescripción aplicables.</li>
                   </ul>
                 </div>
@@ -273,20 +281,20 @@ export default function LegalComplianceModal({
                   </p>
                   <div className="p-3 rounded-lg bg-[#0A0C0F] border border-[#252A36] font-mono text-[11px] space-y-1 text-[#E5E7EB]">
                     <p><strong>Plataforma SaaS:</strong> KUTZ // BARBER OS</p>
-                    <p><strong>Titular / Prestador:</strong> [NOMBRE O RAZÓN SOCIAL DEL TITULAR]</p>
-                    <p><strong>NIF / CIF:</strong> [NIF/CIF DEL AUTÓNOMO O SOCIEDAD]</p>
-                    <p><strong>Domicilio fiscal:</strong> [DOMICILIO FISCAL COMPLETO, ESPAÑA]</p>
-                    <p><strong>Email de contacto legal:</strong> [LEGAL@TUDOMINIO.ES]</p>
+                    <p><strong>Titular / Prestador:</strong> {LEGAL_HOLDER.name}</p>
+                    <p><strong>NIF / CIF:</strong> {LEGAL_HOLDER.nif}</p>
+                    <p><strong>Domicilio fiscal:</strong> {LEGAL_HOLDER.address}</p>
+                    <p><strong>Email de contacto legal:</strong> {LEGAL_HOLDER.email}</p>
                     <p><strong>Establecimiento activo:</strong> {shopName} ({shopAddress})</p>
                   </div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/40 space-y-2">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[#FBBF24] flex items-center gap-1.5">
-                    <AlertTriangle size={14} /> Cláusula VeriFactu / Ley Antifraude (RD 1007/2023)
+                    <AlertTriangle size={14} /> Cláusula VeriFactu / Ley Antifraude (RD 1007/2023 y RDL 43/2026)
                   </h3>
                   <p className="text-[#FDE68A]">
-                    El módulo de caja diaria, arqueo orientativo y reparto de comisiones de <strong>KUTZ // BARBER OS</strong> es estrictamente una <strong>herramienta interna de control operativo de servicios y comisiones</strong>. <strong>NO es un software de facturación certificado ni sustituye a un sistema VeriFactu</strong>, y ningún resumen generado en la aplicación tiene validez como factura ni como ticket fiscal ante la Agencia Tributaria (AEAT).
+                    El módulo de caja diaria, arqueo orientativo y reparto de comisiones de <strong>KUTZ // BARBER OS</strong> es estrictamente una <strong>herramienta interna de control operativo de servicios y comisiones</strong> (<code className="text-white">registro interno no fiscal</code>). <strong>NO es un software de facturación certificado ni sustituye a un sistema VeriFactu</strong> (cuya entrada en vigor obligatoria para pymes y autónomos quedó fijada en el <strong>6 de octubre de 2028</strong> mediante el Real Decreto-ley 43/2026, BOE 25/11/2026), y ningún resumen generado en la aplicación tiene validez como factura ni como ticket fiscal ante la Agencia Tributaria (AEAT).
                   </p>
                 </div>
 

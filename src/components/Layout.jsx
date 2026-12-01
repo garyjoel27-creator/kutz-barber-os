@@ -743,6 +743,12 @@ const Layout = () => {
                 sub: 'Privacidad y cumplimiento España/UE',
                 action: () => setIsLegalOpen(true),
               },
+              {
+                icon: Lock,
+                title: 'Acceder a otro negocio',
+                sub: 'Entrar con código y PIN propio',
+                action: () => navigate('/entrar'),
+              },
             ].map((item) => {
               const Icon = item.icon;
               return (

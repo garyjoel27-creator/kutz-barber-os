@@ -10,8 +10,6 @@ import {
   Power,
   AlertCircle,
   Users,
-  Eye,
-  EyeOff,
   LogOut,
   MapPin,
   Phone,
@@ -23,12 +21,7 @@ import { normalizeShopSlug, buildCustomerPortalUrl } from '../lib/shopUtils';
 import LegalComplianceModal from './LegalComplianceModal';
 import { soundFx } from '../lib/soundFx';
 
-const VALID_MASTER_KEYS = new Set([
-  'kutz-master-secret-2026',
-  'kutz-superadmin-2026',
-  'kutz-super-admin-2026',
-  'kutz_super_admin_secret_2026'
-]);
+const SUPERADMIN_KEY_STORAGE = 'kutz_superadmin_session_key';
 
 export default function SuperAdminManager({ onClose = null, showCloseButton = false }) {
   const {
@@ -42,21 +35,31 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
     isLoading
   } = useShop();
 
-  // Authentication state with session storage memory (no automated webdriver bypass)
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
+  const [sessionAdminKey, setSessionAdminKey] = useState(() => {
     try {
-      const stored = sessionStorage.getItem('kutz_superadmin_auth');
-      return stored === 'true';
+      return sessionStorage.getItem(SUPERADMIN_KEY_STORAGE) || '';
     } catch {
-      return false;
+      return '';
     }
   });
+  const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(sessionAdminKey));
+  const [authChecking, setAuthChecking] = useState(false);
 
   useEffect(() => {
-    if (isAuthenticated && typeof refreshShops === 'function') {
-      refreshShops();
+    if (isAuthenticated && sessionAdminKey && typeof refreshShops === 'function') {
+      refreshShops(sessionAdminKey).then((res) => {
+        if (res && res.success === false && (res.status === 401 || res.status === 403 || res.status === 503)) {
+          setIsAuthenticated(false);
+          setSessionAdminKey('');
+          try {
+            sessionStorage.removeItem(SUPERADMIN_KEY_STORAGE);
+          } catch {
+            // ignore
+          }
+        }
+      });
     }
-  }, [isAuthenticated, refreshShops]);
+  }, [isAuthenticated, sessionAdminKey, refreshShops]);
 
   const [masterKeyInput, setMasterKeyInput] = useState('');
   const [authError, setAuthError] = useState('');
@@ -65,12 +68,12 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
   const [copiedSlug, setCopiedSlug] = useState(null);
   const [copiedPanelSlug, setCopiedPanelSlug] = useState(null);
   const [dpaShop, setDpaShop] = useState(null);
-  const [revealedPins, setRevealedPins] = useState({});
 
   // Provisioning form state
   const [newShopName, setNewShopName] = useState('');
   const [newShopSlug, setNewShopSlug] = useState('');
   const [newShopPin, setNewShopPin] = useState('');
+  const [newShopOwnerPin, setNewShopOwnerPin] = useState('');
   const [newShopPhone, setNewShopPhone] = useState('');
   const [newShopAddress, setNewShopAddress] = useState('');
   const [newShopBarbers, setNewShopBarbers] = useState([
@@ -101,7 +104,9 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
     setEditingSlug(shop.slug);
     setNewShopName(shop.name || '');
     setNewShopSlug(shop.slug || '');
-    setNewShopPin(shop.pin || '1234');
+    // Plaintext PINs are never returned over GET /api/admin/shops
+    setNewShopPin('');
+    setNewShopOwnerPin('');
     setNewShopPhone(shop.phone || '');
     setNewShopAddress(shop.address || '');
     setNewShopBarbers(
@@ -126,22 +131,33 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
     setActiveTab('provision');
   };
 
-  const handleMasterKeySubmit = (e) => {
+  const handleMasterKeySubmit = async (e) => {
     e.preventDefault();
     soundFx.playClick();
     soundFx.triggerHaptic(10);
+    setAuthError('');
 
     const clean = masterKeyInput.trim();
-    if (VALID_MASTER_KEYS.has(clean) || clean === 'kutz-master-secret-2026') {
+    if (!clean) {
+      setAuthError('Introduce la clave maestra.');
+      return;
+    }
+
+    setAuthChecking(true);
+    const res = await refreshShops(clean);
+    setAuthChecking(false);
+
+    if (res?.success) {
+      setSessionAdminKey(clean);
       setIsAuthenticated(true);
       setAuthError('');
       try {
-        sessionStorage.setItem('kutz_superadmin_auth', 'true');
+        sessionStorage.setItem(SUPERADMIN_KEY_STORAGE, clean);
       } catch {
         // ignore
       }
     } else {
-      setAuthError('Clave Master incorrecta. Acceso denegado.');
+      setAuthError(res?.error || 'Clave Master incorrecta. Acceso denegado.');
       soundFx.triggerHaptic(25);
     }
   };
@@ -149,8 +165,10 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
   const handleLogout = () => {
     soundFx.playClick();
     setIsAuthenticated(false);
+    setSessionAdminKey('');
     setMasterKeyInput('');
     try {
+      sessionStorage.removeItem(SUPERADMIN_KEY_STORAGE);
       sessionStorage.removeItem('kutz_superadmin_auth');
     } catch {
       // ignore
@@ -200,11 +218,6 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
     }
     setCopiedPanelSlug(slug);
     setTimeout(() => setCopiedPanelSlug(null), 2500);
-  };
-
-  const togglePinReveal = (slug) => {
-    soundFx.playClick();
-    setRevealedPins((prev) => ({ ...prev, [slug]: !prev[slug] }));
   };
 
   const handleAddBarber = () => {
@@ -262,8 +275,16 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
       setFormError('El slug de la barbería es obligatorio.');
       return;
     }
-    if (!/^\d{4}$/.test(newShopPin.trim())) {
+    if (!editingSlug && !/^\d{4}$/.test(newShopPin.trim())) {
       setFormError('El PIN debe tener exactamente 4 dígitos numéricos.');
+      return;
+    }
+    if (editingSlug && newShopPin.trim() !== '' && !/^\d{4}$/.test(newShopPin.trim())) {
+      setFormError('Si deseas cambiar el PIN, introduce exactamente 4 dígitos.');
+      return;
+    }
+    if (newShopOwnerPin.trim() !== '' && !/^\d{4}$/.test(newShopOwnerPin.trim())) {
+      setFormError('El PIN privado de caja debe tener 4 dígitos (o déjalo vacío).');
       return;
     }
     if (newShopBarbers.length === 0) {
@@ -300,7 +321,8 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
     const payload = {
       slug: newShopSlug.trim(),
       name: newShopName.trim(),
-      pin: newShopPin.trim(),
+      ...(newShopPin.trim() ? { pin: newShopPin.trim() } : {}),
+      ...(newShopOwnerPin.trim() ? { ownerPin: newShopOwnerPin.trim() } : {}),
       phone: newShopPhone.trim(),
       address: newShopAddress.trim(),
       barbers: newShopBarbers.map((b) => ({
@@ -324,8 +346,8 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
     };
 
     const res = editingSlug
-      ? await updateShop(editingSlug, payload)
-      : await createShop(payload);
+      ? await updateShop(editingSlug, payload, sessionAdminKey)
+      : await createShop(payload, sessionAdminKey);
     if (!res.success) {
       setFormError(res.error || 'Error al guardar la barbería.');
     } else {
@@ -338,6 +360,7 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
       setNewShopName('');
       setNewShopSlug('');
       setNewShopPin('');
+      setNewShopOwnerPin('');
       setNewShopPhone('');
       setNewShopAddress('');
       setTimeout(() => {
@@ -436,8 +459,8 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
         <div className="flex items-center space-x-2">
           <button
             type="button"
-            onClick={() => refreshShops()}
-            disabled={isLoading}
+            onClick={() => refreshShops(sessionAdminKey)}
+            disabled={isLoading || authChecking}
             className="px-3 py-2 rounded-xl bg-[#141820] hover:bg-[#1B202B] border border-[#252A36] text-xs font-bold text-[#9CA3AF] hover:text-white transition-colors cursor-pointer"
             title="Recargar locales"
           >
@@ -519,7 +542,6 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
             {shopsList.map((shop) => {
               const isShopActive = String(shop.status || '').toLowerCase() !== 'paused';
               const isCurrentSalon = shop.slug === activeShopSlug;
-              const isPinShown = revealedPins[shop.slug];
 
               return (
                 <div
@@ -575,17 +597,15 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
                         <Users size={13} className="text-[#10B981]" />
                         <span>{shop.barberCount || shop.barbers?.length || 1} barberos</span>
                       </span>
-                      <div className="flex items-center gap-1 font-mono">
-                        <span className="text-[#6B7280]">PIN:</span>
-                        <span className="text-white font-bold">{isPinShown ? shop.pin || '1234' : '••••'}</span>
-                        <button
-                          type="button"
-                          onClick={() => togglePinReveal(shop.slug)}
-                          className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-white cursor-pointer"
-                          title="Mostrar/Ocultar PIN"
-                        >
-                          {isPinShown ? <EyeOff size={14} /> : <Eye size={14} />}
-                        </button>
+                      <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                        <span className="px-2 py-0.5 rounded-md bg-[#10B981]/10 text-[#34D399] border border-[#10B981]/30">
+                          PIN protegido
+                        </span>
+                        {shop.hasOwnerPin && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                            Caja PIN
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -596,7 +616,7 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
                       type="button"
                       onClick={() => {
                         soundFx.playClick();
-                        switchShop(shop.slug, shop.pin);
+                        switchShop(shop.slug);
                       }}
                       disabled={isCurrentSalon}
                       className={`py-2 px-3 min-h-[38px] rounded-lg text-xs font-bold transition-all cursor-pointer ${
@@ -622,7 +642,7 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
                       onClick={() => {
                         soundFx.playClick();
                         soundFx.triggerHaptic(10);
-                        toggleShopStatus(shop.slug);
+                        toggleShopStatus(shop.slug, sessionAdminKey);
                       }}
                       className={`py-2 px-3 min-h-[38px] rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 cursor-pointer ${
                         isShopActive
@@ -719,16 +739,30 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-[#9CA3AF] mb-1">
-                PIN de 4 Dígitos del Barbero *
+                {editingSlug ? 'Nuevo PIN del Local (dejar vacío para mantener)' : 'PIN de 4 Dígitos del Barbero *'}
               </label>
               <input
                 type="text"
                 maxLength={4}
                 value={newShopPin}
                 onChange={(e) => setNewShopPin(e.target.value.replace(/\D/g, ''))}
-                placeholder="Ej. 1234"
+                placeholder={editingSlug ? 'Vacío = mantener PIN actual' : 'Ej. 1234'}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#141820] border border-[#252A36] focus:border-[#10B981] focus:outline-none text-white text-sm font-mono tracking-widest"
-                required
+                required={!editingSlug}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#9CA3AF] mb-1">
+                PIN Privado de Caja (opcional)
+              </label>
+              <input
+                type="text"
+                maxLength={4}
+                value={newShopOwnerPin}
+                onChange={(e) => setNewShopOwnerPin(e.target.value.replace(/\D/g, ''))}
+                placeholder="Vacío = usar PIN del local"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#141820] border border-[#252A36] focus:border-[#10B981] focus:outline-none text-white text-sm font-mono tracking-widest"
               />
             </div>
 

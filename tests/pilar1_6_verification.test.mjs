@@ -135,7 +135,8 @@ export function registerPilar1To6VerificationTests(runner) {
       const listData = await listRes.json();
       const found = listData.shops.find((s) => s.slug === 'barberia-lanzarote-futura');
       expect(found).toBeDefined();
-      expect(found.pin).toBe('4567');
+      expect(found.pin).toBeUndefined();
+      expect(found.hasPin).toBe(true);
       expect(found.phone).toBe('689 000 111');
       expect(found.address).toBe('Calle Real 10, Arrecife');
 

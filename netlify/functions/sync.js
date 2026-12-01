@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   getShopConfig,
   setShopConfig,
@@ -15,7 +16,16 @@ import {
   clearRateLimitState,
   appendAuditLog,
   normalizePhone,
-  withShopLock
+  withShopLock,
+  getShopVersion,
+  verifyMediaToken,
+  getMediaBlob,
+  offloadClientMedia,
+  refreshClientMediaSignatures,
+  cleanupOrphanedClientMedia,
+  maybeCreateDailySnapshot,
+  listShopBackups,
+  restoreShopBackup
 } from './lib/blobsClient.js';
 
 const PIN_MAX_FAILED_ATTEMPTS = 5;
@@ -23,8 +33,92 @@ const PIN_LOCKOUT_SECONDS = 900; // 15 minutes
 const PIN_LOCKOUT_MS = PIN_LOCKOUT_SECONDS * 1000;
 
 export const config = {
-  path: "/api/shops/:shopSlug/sync"
+  path: ['/api/shops/:shopSlug/sync', '/api/shops/:shopSlug/media/:mediaId']
 };
+
+function safePinEqual(a, b) {
+  const sA = String(a || '');
+  const sB = String(b || '');
+  if (!sA || !sB || sA.length !== sB.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(sA, 'utf8'), Buffer.from(sB, 'utf8'));
+}
+
+async function verifyOwnerPinWithLockout(shopSlug, shop, providedOwnerPin, ipHash) {
+  const bucketSlug = `ownerpin_${shopSlug}`;
+  const expected = String(shop?.ownerPin || shop?.pin || '');
+  return await withShopLock(`ratelimit:${bucketSlug}:${ipHash}`, async () => {
+    const now = Date.now();
+    const rateState = await getRateLimitState(bucketSlug, ipHash);
+
+    if (rateState?.blockedUntil && rateState.blockedUntil > now) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((rateState.blockedUntil - now) / 1000));
+      return {
+        ok: false,
+        response: new Response(JSON.stringify({
+          success: false,
+          error: 'too_many_attempts',
+          message: 'Demasiados intentos en Caja. Espera 15 minutos antes de volver a intentarlo.',
+          retryAfterSeconds
+        }), {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'Retry-After': String(retryAfterSeconds)
+          }
+        })
+      };
+    }
+
+    if (!safePinEqual(providedOwnerPin, expected)) {
+      const expired = Boolean(rateState?.blockedUntil && rateState.blockedUntil <= now);
+      const prev = rateState && !expired ? Number(rateState.attempts) || 0 : 0;
+      const next = prev + 1;
+      if (next >= PIN_MAX_FAILED_ATTEMPTS) {
+        await setRateLimitState(bucketSlug, ipHash, {
+          attempts: next,
+          blockedUntil: now + PIN_LOCKOUT_MS,
+          updatedAt: now
+        });
+        await appendAuditLog(shopSlug, 'owner_pin_lockout', { ipHash, attempts: next });
+        return {
+          ok: false,
+          response: new Response(JSON.stringify({
+            success: false,
+            error: 'too_many_attempts',
+            message: 'Demasiados intentos en Caja. Espera 15 minutos antes de volver a intentarlo.',
+            retryAfterSeconds: PIN_LOCKOUT_SECONDS
+          }), {
+            status: 429,
+            headers: {
+              'Content-Type': 'application/json',
+              'Access-Control-Allow-Origin': '*',
+              'Retry-After': String(PIN_LOCKOUT_SECONDS)
+            }
+          })
+        };
+      }
+      await setRateLimitState(bucketSlug, ipHash, { attempts: next, blockedUntil: null, updatedAt: now });
+      return {
+        ok: false,
+        response: new Response(JSON.stringify({
+          success: false,
+          error: 'invalid_owner_pin',
+          message: 'PIN de caja incorrecto.',
+          remainingAttempts: Math.max(0, PIN_MAX_FAILED_ATTEMPTS - next)
+        }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        })
+      };
+    }
+
+    if (rateState && (rateState.attempts > 0 || rateState.blockedUntil)) {
+      await clearRateLimitState(bucketSlug, ipHash);
+    }
+    return { ok: true };
+  });
+}
 
 // Normalizes Spanish 9-digit phones with '34' country code prefix for WhatsApp wa.me links
 export function formatWhatsAppNumber(phone) {
@@ -47,7 +141,8 @@ export default async function handler(request, context) {
       headers: {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-shop-pin'
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-shop-pin, If-None-Match',
+        'Access-Control-Expose-Headers': 'ETag'
       }
     });
   }
@@ -70,6 +165,35 @@ export default async function handler(request, context) {
     return new Response(JSON.stringify({ success: false, error: 'shop_not_found' }), {
       status: 404,
       headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+    });
+  }
+
+  // --- PRIVATE HMAC-SIGNED MEDIA ROUTE: GET /api/shops/:shopSlug/media/:mediaId?sig=... ---
+  const mediaMatch = url.pathname.match(/\/api\/shops\/[^/]+\/media\/([a-f0-9]+)/i);
+  const mediaId = context?.params?.mediaId || (mediaMatch ? mediaMatch[1] : null) || url.searchParams.get('mediaId');
+  if (method === 'GET' && mediaId) {
+    const sig = url.searchParams.get('sig') || '';
+    if (!verifyMediaToken(shopSlug, mediaId, sig, shop.pin)) {
+      return new Response(JSON.stringify({ success: false, error: 'forbidden_media' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
+    const media = await getMediaBlob(shopSlug, mediaId);
+    if (!media) {
+      return new Response(JSON.stringify({ success: false, error: 'media_not_found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
+    return new Response(media.buffer, {
+      status: 200,
+      headers: {
+        'Content-Type': media.mimeType,
+        'Cache-Control': 'private, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+        'Access-Control-Allow-Origin': '*'
+      }
     });
   }
 
@@ -161,13 +285,35 @@ export default async function handler(request, context) {
     return authFailureResponse;
   }
 
-  const { pin: _omittedPin, ...safeShopConfig } = shop;
+  const { pin: _omittedPin, ownerPin: _omittedOwnerPin, ...restShopConfig } = shop;
+  const safeShopConfig = {
+    ...restShopConfig,
+    hasOwnerPin: Boolean(shop?.ownerPin)
+  };
 
   // --- ROUTE 1: GET /api/shops/:shopSlug/sync ---
   if (method === 'GET') {
+    const shopVersion = await getShopVersion(shopSlug);
+    const etag = shopVersion > 0 ? `"v-${shopVersion}"` : null;
+    const ifNoneMatch = request.headers.get('if-none-match');
+    const sinceParam = url.searchParams.get('since');
+
+    if (etag && (ifNoneMatch === etag || (sinceParam && String(sinceParam) === String(shopVersion)))) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'ETag',
+          ETag: etag,
+          'Cache-Control': 'no-cache'
+        }
+      });
+    }
+
     let appointments = await getShopAppointments(shopSlug);
     const queue = await getShopQueue(shopSlug);
-    const clients = await getShopClients(shopSlug);
+    const rawClients = await getShopClients(shopSlug);
+    const clients = refreshClientMediaSignatures(shopSlug, rawClients, shop.pin);
     const dailySales = await getShopSales(shopSlug);
     const now = Date.now();
 
@@ -181,8 +327,11 @@ export default async function handler(request, context) {
       return a;
     });
 
+    let activeEtag = etag;
     if (hasExpiredChanges) {
       await setShopAppointments(shopSlug, appointments);
+      const nextVersion = await getShopVersion(shopSlug);
+      if (nextVersion > 0) activeEtag = `"v-${nextVersion}"`;
     }
 
     // Connect phone matching data for barber glanceability
@@ -201,6 +350,7 @@ export default async function handler(request, context) {
       success: true,
       shopSlug,
       timestamp: now,
+      syncVersion: shopVersion,
       config: safeShopConfig,
       appointments: enrichedAppointments,
       queue,
@@ -211,6 +361,8 @@ export default async function handler(request, context) {
       headers: {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'ETag',
+        ...(activeEtag ? { ETag: activeEtag } : {}),
         'Cache-Control': 'no-store, max-age=0'
       }
     });
@@ -286,6 +438,7 @@ export default async function handler(request, context) {
         target.matchedClientId = matchedClient.id;
         appointments[targetIndex] = target;
         await setShopAppointments(shopSlug, appointments);
+        await maybeCreateDailySnapshot(shopSlug).catch(() => {});
 
         // WhatsApp Click-to-Chat confirmation link
         const clientRawPhone = target.rawPhone || target.clientPhone || target.phone || '';
@@ -519,6 +672,7 @@ export default async function handler(request, context) {
           appointments.push(newApt);
         }
         await setShopAppointments(shopSlug, appointments);
+        await maybeCreateDailySnapshot(shopSlug).catch(() => {});
         return new Response(JSON.stringify({
           success: true,
           action: 'add_appointment',
@@ -582,15 +736,16 @@ export default async function handler(request, context) {
         });
       }
 
-      // 1-TOUCH ACTION: UPSERT 3D CLIENT CARD
+      // 1-TOUCH ACTION: UPSERT 3D CLIENT CARD (offloads Base64 photos into segregated private media blobs)
       if (action === 'upsert_client') {
-        const clientObj = payload?.client || payload;
-        if (!clientObj || !clientObj.id) {
+        const rawClientObj = payload?.client || payload;
+        if (!rawClientObj || !rawClientObj.id) {
           return new Response(JSON.stringify({ success: false, error: 'missing_client_id' }), {
             status: 400,
             headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
           });
         }
+        const clientObj = await offloadClientMedia(shopSlug, rawClientObj, shop.pin);
         const idx = clients.findIndex(c => String(c.id) === String(clientObj.id));
         if (idx !== -1) {
           clients[idx] = { ...clients[idx], ...clientObj };
@@ -598,6 +753,7 @@ export default async function handler(request, context) {
           clients.unshift(clientObj);
         }
         await setShopClients(shopSlug, clients);
+        await maybeCreateDailySnapshot(shopSlug).catch(() => {});
         await appendAuditLog(shopSlug, 'upsert_client', {
           clientId: String(clientObj.id),
           consentSigned: Boolean(clientObj.consent?.signed),
@@ -613,11 +769,16 @@ export default async function handler(request, context) {
         });
       }
 
-      // 1-TOUCH ACTION: DELETE 3D CLIENT CARD
+      // 1-TOUCH ACTION: DELETE 3D CLIENT CARD (with Art. 17 RGPD orphaned photo blob erasure)
       if (action === 'delete_client') {
         const clientId = payload?.clientId || payload?.id;
+        const removedClient = clients.find(c => String(c.id) === String(clientId)) || null;
         const updatedClients = clients.filter(c => String(c.id) !== String(clientId));
         await setShopClients(shopSlug, updatedClients);
+        if (removedClient) {
+          await cleanupOrphanedClientMedia(shopSlug, removedClient, updatedClients).catch(() => {});
+        }
+        await maybeCreateDailySnapshot(shopSlug).catch(() => {});
         await appendAuditLog(shopSlug, 'delete_client', {
           clientId: String(clientId || '')
         });
@@ -654,10 +815,106 @@ export default async function handler(request, context) {
           sales.unshift(normalizedSale);
         }
         await setShopSales(shopSlug, sales);
+        await maybeCreateDailySnapshot(shopSlug).catch(() => {});
         return new Response(JSON.stringify({
           success: true,
           action: 'record_sale',
           sale: normalizedSale
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+
+      // 1-TOUCH ACTION: VERIFY OWNER PIN FOR CASH BOX & BACKUPS
+      if (action === 'verify_owner_pin') {
+        const authRes = await verifyOwnerPinWithLockout(shopSlug, shop, payload?.ownerPin, ipHash);
+        if (!authRes.ok) return authRes.response;
+        return new Response(JSON.stringify({
+          success: true,
+          action: 'verify_owner_pin',
+          verified: true,
+          hasCustomOwnerPin: Boolean(shop?.ownerPin)
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+
+      // 1-TOUCH ACTION: UPDATE SEPARATE OWNER PIN FOR CASH BOX
+      if (action === 'update_owner_pin') {
+        const authRes = await verifyOwnerPinWithLockout(shopSlug, shop, payload?.currentOwnerPin, ipHash);
+        if (!authRes.ok) return authRes.response;
+
+        const nextPin = payload?.newOwnerPin === null || payload?.newOwnerPin === undefined
+          ? ''
+          : String(payload.newOwnerPin).trim();
+        if (nextPin !== '' && !/^\d{4}$/.test(nextPin)) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'invalid_owner_pin',
+            message: 'El nuevo PIN privado de caja debe tener 4 dígitos (o déjalo vacío para usar el PIN del local).'
+          }), {
+            status: 422,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
+
+        const updatedShop = { ...shop, updatedAt: Date.now() };
+        if (nextPin) {
+          updatedShop.ownerPin = nextPin;
+        } else {
+          delete updatedShop.ownerPin;
+        }
+        await setShopConfig(shopSlug, updatedShop);
+        await appendAuditLog(shopSlug, 'update_owner_pin', { hasCustomOwnerPin: Boolean(nextPin) });
+        const { pin: _p, ownerPin: _op, ...restCfg } = updatedShop;
+        return new Response(JSON.stringify({
+          success: true,
+          action: 'update_owner_pin',
+          hasOwnerPin: Boolean(nextPin),
+          config: { ...restCfg, hasOwnerPin: Boolean(nextPin) }
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+
+      // 1-TOUCH ACTION: LIST 14-DAY ROLLING CLOUD BACKUPS (OWNER PIN REQUIRED)
+      if (action === 'list_backups') {
+        const authRes = await verifyOwnerPinWithLockout(shopSlug, shop, payload?.ownerPin, ipHash);
+        if (!authRes.ok) return authRes.response;
+        const backups = await listShopBackups(shopSlug);
+        return new Response(JSON.stringify({
+          success: true,
+          action: 'list_backups',
+          backups
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+
+      // 1-TOUCH ACTION: RESTORE DAILY CLOUD BACKUP (OWNER PIN REQUIRED)
+      if (action === 'restore_backup') {
+        const authRes = await verifyOwnerPinWithLockout(shopSlug, shop, payload?.ownerPin, ipHash);
+        if (!authRes.ok) return authRes.response;
+        const restored = await restoreShopBackup(shopSlug, payload?.date);
+        if (!restored) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'backup_not_found',
+            message: 'No se encontró copia de seguridad para esa fecha.'
+          }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
+        await appendAuditLog(shopSlug, 'restore_backup', { date: restored.date });
+        return new Response(JSON.stringify({
+          success: true,
+          action: 'restore_backup',
+          ...restored
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
@@ -687,16 +944,17 @@ export default async function handler(request, context) {
           updatedAt: Date.now()
         };
         await setShopConfig(shopSlug, updatedShop);
+        await maybeCreateDailySnapshot(shopSlug).catch(() => {});
         await appendAuditLog(shopSlug, 'update_shop_schedule', {
           walkInOpen: updatedShop.walkInOpen !== false,
           servicesCount: Array.isArray(updatedShop.services) ? updatedShop.services.length : 0,
           barbersCount: Array.isArray(updatedShop.barbers) ? updatedShop.barbers.length : 0
         });
-        const { pin: _p, ...safeUpdated } = updatedShop;
+        const { pin: _p, ownerPin: _op, ...safeUpdated } = updatedShop;
         return new Response(JSON.stringify({
           success: true,
           action: 'update_shop_schedule',
-          config: safeUpdated
+          config: { ...safeUpdated, hasOwnerPin: Boolean(updatedShop.ownerPin) }
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }

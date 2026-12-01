@@ -19,7 +19,7 @@ import {
 } from './shopUtils.js';
 
 // Configuration Constants
-export const SYNC_INTERVAL_MS = 5000;
+export const SYNC_INTERVAL_MS = 20000;
 export const HOLD_DURATION_MS = 10 * 60 * 1000; // 10 minutes
 export const DEFAULT_SHOP_SLUG = 'kutz-madrid';
 
@@ -532,16 +532,30 @@ export async function fetchRemoteShopState(shopSlug = DEFAULT_SHOP_SLUG, pin = '
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), options.timeoutMs || 4000) : null;
 
+    const reqHeaders = {
+      'x-shop-pin': pin || '',
+      'Accept': 'application/json'
+    };
+    if (options.ifNoneMatch) {
+      reqHeaders['If-None-Match'] = String(options.ifNoneMatch);
+    }
+
     const response = await fetcher(`/api/shops/${encodeURIComponent(shopSlug)}/sync`, {
       method: 'GET',
-      headers: {
-        'x-shop-pin': pin || '',
-        'Accept': 'application/json'
-      },
+      headers: reqHeaders,
       signal: controller ? controller.signal : undefined
     });
 
     if (timeoutId) clearTimeout(timeoutId);
+
+    const responseEtag = response.headers?.get?.('etag') || null;
+    if (response.status === 304) {
+      return {
+        success: true,
+        notModified: true,
+        etag: responseEtag || options.ifNoneMatch || null
+      };
+    }
 
     if (!response.ok) {
       return {
@@ -554,7 +568,7 @@ export async function fetchRemoteShopState(shopSlug = DEFAULT_SHOP_SLUG, pin = '
     }
 
     const remoteData = await response.json();
-    return { success: true, data: remoteData };
+    return { success: true, data: remoteData, etag: responseEtag };
   } catch (err) {
     return { success: false, isOffline: true, error: err.message };
   }
@@ -580,12 +594,28 @@ export async function syncShopData(shopSlug = DEFAULT_SHOP_SLUG, pin = '', optio
   }
 
   // 1. Flush any pending actions if online
+  let flushedCount = 0;
   if (isNavigatorOnline()) {
-    await flushOutbox(shopSlug, pin, options.fetch, storage).catch(() => {});
+    const flushRes = await flushOutbox(shopSlug, pin, options.fetch, storage).catch(() => ({ processed: 0 }));
+    flushedCount = Number(flushRes?.processed) || 0;
   }
 
-  // 2. Attempt remote fetch
-  const remoteResult = await fetchRemoteShopState(shopSlug, pin, options);
+  // 2. Attempt remote fetch (skip If-None-Match if we just flushed local mutations)
+  const remoteResult = await fetchRemoteShopState(shopSlug, pin, {
+    ...options,
+    ...(flushedCount > 0 ? { ifNoneMatch: null } : {})
+  });
+
+  if (remoteResult.success && remoteResult.notModified) {
+    const localSnapshot = loadLocalShopState(shopSlug, storage);
+    return {
+      data: localSnapshot,
+      source: 'not-modified',
+      notModified: true,
+      etag: remoteResult.etag || null,
+      syncStatus: SYNC_STATUS.ONLINE
+    };
+  }
 
   if (remoteResult.success && remoteResult.data) {
     const remote = remoteResult.data;
@@ -631,6 +661,7 @@ export async function syncShopData(shopSlug = DEFAULT_SHOP_SLUG, pin = '', optio
     return {
       data: mergedSnapshot,
       source: 'network',
+      etag: remoteResult.etag || null,
       syncStatus: SYNC_STATUS.ONLINE
     };
   }
@@ -839,6 +870,13 @@ export async function dispatchBarberAction(
       if (response.ok) {
         remoteSynced = true;
         serverData = await response.json().catch(() => null);
+        // If server offloaded client Base64 photos into private media blobs, update localStorage immediately
+        if (action === 'upsert_client' && serverData?.client?.id) {
+          local.clients = local.clients.map((c) =>
+            String(c.id) === String(serverData.client.id) ? { ...c, ...serverData.client } : c
+          );
+          saveLocalShopState(shopSlug, local, storage);
+        }
       } else {
         addToOutbox(shopSlug, action, payload, storage);
       }
@@ -873,6 +911,8 @@ export class SyncEngine {
     this.timerId = null;
     this.status = SYNC_STATUS.IDLE;
     this.authPaused = false;
+    this.lastEtag = null;
+    this._hasEmittedOnce = false;
     this.listeners = {
       data: new Set(),
       status: new Set(),
@@ -932,6 +972,8 @@ export class SyncEngine {
     if (!cleanSlug || cleanSlug === this.shopSlug) return;
     this.shopSlug = cleanSlug;
     this.authPaused = false;
+    this.lastEtag = null;
+    this._hasEmittedOnce = false;
     if (newPin !== null && newPin !== undefined) {
       this.pin = String(newPin);
     }
@@ -952,13 +994,18 @@ export class SyncEngine {
     try {
       const result = await syncShopData(this.shopSlug, this.pin, {
         fetch: this.customFetch,
-        storage: this.customStorage
+        storage: this.customStorage,
+        ifNoneMatch: this.lastEtag
       });
+      if (result.etag) this.lastEtag = result.etag;
       this._setStatus(result.syncStatus);
       const mustPauseAuth = Boolean(result.authRequired || result.rateLimited);
       this.authPaused = mustPauseAuth;
       this._emit('auth', mustPauseAuth);
-      this._emit('data', result.data);
+      if (!result.notModified || !this._hasEmittedOnce) {
+        this._emit('data', result.data);
+        this._hasEmittedOnce = true;
+      }
       this._emit('outbox', getOutbox(this.shopSlug, this.customStorage));
       return result;
     } catch (err) {
@@ -971,6 +1018,7 @@ export class SyncEngine {
   }
 
   async dispatch(action, payload) {
+    this.lastEtag = null;
     const result = await dispatchBarberAction(
       this.shopSlug,
       action,
@@ -1113,10 +1161,129 @@ export function saveLocalShopsIndex(shops, customStorage = null) {
   }
 }
 
+export async function verifyOwnerPin(shopSlug, ownerPin, staffPin, options = {}) {
+  const fetcher = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
+  const storage = getEffectiveStorage(options.storage);
+  const cleanOwnerPin = String(ownerPin || '').trim();
+  if (!/^\d{4}$/.test(cleanOwnerPin)) {
+    return { success: false, error: 'Introduce un PIN de 4 dígitos.' };
+  }
+
+  if (isNavigatorOnline() && fetcher && staffPin) {
+    try {
+      const res = await fetcher(`/api/shops/${encodeURIComponent(shopSlug)}/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-shop-pin': String(staffPin)
+        },
+        body: JSON.stringify({ action: 'verify_owner_pin', payload: { ownerPin: cleanOwnerPin } })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        return { success: true, hasCustomOwnerPin: Boolean(data.hasCustomOwnerPin) };
+      }
+      return {
+        success: false,
+        status: res.status,
+        error: data?.message || (res.status === 429 ? 'Demasiados intentos en Caja. Espera 15 min.' : 'PIN de caja incorrecto.')
+      };
+    } catch {
+      // Offline fallback ONLY when network request throws
+    }
+  }
+
+  const localState = loadLocalShopState(shopSlug, storage);
+  const expected = String(localState?.config?.ownerPin || localState?.config?.pin || staffPin || '');
+  if (expected && cleanOwnerPin === expected) {
+    return { success: true, offline: true };
+  }
+  return { success: false, error: 'PIN de caja incorrecto.' };
+}
+
+export async function updateOwnerPin(shopSlug, currentOwnerPin, newOwnerPin, staffPin, options = {}) {
+  const fetcher = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
+  if (!isNavigatorOnline() || !fetcher || !staffPin) {
+    return { success: false, error: 'Se requiere conexión activa para cambiar el PIN privado de caja.' };
+  }
+  try {
+    const res = await fetcher(`/api/shops/${encodeURIComponent(shopSlug)}/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-shop-pin': String(staffPin)
+      },
+      body: JSON.stringify({
+        action: 'update_owner_pin',
+        payload: {
+          currentOwnerPin: String(currentOwnerPin || '').trim(),
+          newOwnerPin: String(newOwnerPin || '').trim()
+        }
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) return data;
+    return { success: false, status: res.status, error: data?.message || 'No se pudo actualizar el PIN de caja.' };
+  } catch {
+    return { success: false, error: 'Error de red al guardar el PIN de caja.' };
+  }
+}
+
+export async function listCloudBackups(shopSlug, ownerPin, staffPin, options = {}) {
+  const fetcher = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
+  if (!isNavigatorOnline() || !fetcher || !staffPin) {
+    return { success: false, backups: [], error: 'Sin conexión para consultar copias en la nube.' };
+  }
+  try {
+    const res = await fetcher(`/api/shops/${encodeURIComponent(shopSlug)}/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-shop-pin': String(staffPin)
+      },
+      body: JSON.stringify({ action: 'list_backups', payload: { ownerPin: String(ownerPin || '') } })
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) return data;
+    return { success: false, backups: [], status: res.status, error: data?.message || 'Error al listar copias.' };
+  } catch {
+    return { success: false, backups: [], error: 'Error de red al listar copias.' };
+  }
+}
+
+export async function restoreCloudBackup(shopSlug, dateKey, ownerPin, staffPin, options = {}) {
+  const fetcher = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
+  if (!isNavigatorOnline() || !fetcher || !staffPin) {
+    return { success: false, error: 'Se requiere conexión para restaurar copias en la nube.' };
+  }
+  try {
+    const res = await fetcher(`/api/shops/${encodeURIComponent(shopSlug)}/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-shop-pin': String(staffPin)
+      },
+      body: JSON.stringify({
+        action: 'restore_backup',
+        payload: { date: dateKey, ownerPin: String(ownerPin || '') }
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) return data;
+    return { success: false, status: res.status, error: data?.message || 'Error al restaurar copia.' };
+  } catch {
+    return { success: false, error: 'Error de red al restaurar copia.' };
+  }
+}
+
 /**
  * Super-Admin: Fetches all registered shops
  */
-export async function fetchAdminShops(adminKey = 'kutz-superadmin-2026', options = {}) {
+export async function fetchAdminShops(adminKey = '', options = {}) {
+  const cleanKey = String(adminKey || '').trim();
+  if (!cleanKey) {
+    return { success: false, status: 401, error: 'Clave de Super-Admin requerida.' };
+  }
   const fetcher = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
   const storage = getEffectiveStorage(options.storage);
 
@@ -1124,18 +1291,25 @@ export async function fetchAdminShops(adminKey = 'kutz-superadmin-2026', options
     try {
       const res = await fetcher('/api/admin/shops', {
         headers: {
-          'x-admin-key': adminKey
+          'x-admin-key': cleanKey
         }
       });
+      const data = await res.json().catch(() => null);
       if (res.ok) {
-        const data = await res.json();
         if (data && Array.isArray(data.shops)) {
           saveLocalShopsIndex(data.shops, storage);
           return { success: true, shops: data.shops, source: 'network' };
         }
       }
+      if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 503) {
+        return {
+          success: false,
+          status: res.status,
+          error: data?.message || 'Clave maestra incorrecta.'
+        };
+      }
     } catch {
-      // Network failure, use local
+      // Network failure only, fall back to cache below
     }
   }
 
@@ -1146,7 +1320,11 @@ export async function fetchAdminShops(adminKey = 'kutz-superadmin-2026', options
 /**
  * Super-Admin: Provisions a new barbershop tenant
  */
-export async function provisionShop(shopData, adminKey = 'kutz-superadmin-2026', options = {}) {
+export async function provisionShop(shopData, adminKey = '', options = {}) {
+  const cleanKey = String(adminKey || '').trim();
+  if (!cleanKey) {
+    return { success: false, status: 401, error: 'Clave de Super-Admin requerida.' };
+  }
   const cleanSlug = normalizeShopSlug(shopData.slug);
   const fullShop = {
     ...shopData,
@@ -1174,17 +1352,20 @@ export async function provisionShop(shopData, adminKey = 'kutz-superadmin-2026',
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey
+          'x-admin-key': cleanKey
         },
         body: JSON.stringify(fullShop)
       });
-      if (res.status === 409) {
-        const errJson = await res.json().catch(() => ({}));
-        return { success: false, error: errJson.message || errJson.error || 'Ya existe una barbería con este slug.', status: 409 };
+      const errOrOkJson = await res.json().catch(() => null);
+      if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 503) {
+        return { success: false, status: res.status, error: errOrOkJson?.message || 'Clave maestra denegada.' };
+      }
+      if (res.status === 409 || res.status === 422) {
+        return { success: false, error: errOrOkJson?.message || errOrOkJson?.error || 'Error de validación.', status: res.status };
       }
       if (res.ok) {
         networkSuccess = true;
-        responseData = await res.json().catch(() => null);
+        responseData = errOrOkJson;
       }
     } catch {
       // offline fallback
@@ -1198,7 +1379,7 @@ export async function provisionShop(shopData, adminKey = 'kutz-superadmin-2026',
     status: fullShop.status,
     barberCount: fullShop.barbers?.length || 1,
     servicesCount: fullShop.services?.length || 1,
-    pin: fullShop.pin,
+    hasPin: true,
     phone: fullShop.phone || '',
     address: fullShop.address || '',
     createdAt: fullShop.createdAt
@@ -1209,8 +1390,8 @@ export async function provisionShop(shopData, adminKey = 'kutz-superadmin-2026',
   try {
     const savedShop = responseData?.shop || fullShop;
     storage.setItem(`kutz_${cleanSlug}_config`, JSON.stringify(savedShop));
-    if (savedShop?.pin && /^\d{4}$/.test(String(savedShop.pin))) {
-      storage.setItem(`kutz_${cleanSlug}_verified_pin`, String(savedShop.pin));
+    if (fullShop?.pin && /^\d{4}$/.test(String(fullShop.pin))) {
+      storage.setItem(`kutz_${cleanSlug}_verified_pin`, String(fullShop.pin));
     }
     storage.setItem(`kutz_${cleanSlug}_appointments`, JSON.stringify([]));
     storage.setItem(`kutz_${cleanSlug}_queue`, JSON.stringify([]));
@@ -1230,7 +1411,11 @@ export async function provisionShop(shopData, adminKey = 'kutz-superadmin-2026',
 /**
  * Super-Admin: 1-Click status toggle (active <-> paused)
  */
-export async function updateShopStatus(slug, status, adminKey = 'kutz-superadmin-2026', options = {}) {
+export async function updateShopStatus(slug, status, adminKey = '', options = {}) {
+  const cleanKey = String(adminKey || '').trim();
+  if (!cleanKey) {
+    return { success: false, status: 401, error: 'Clave de Super-Admin requerida.' };
+  }
   const cleanSlug = normalizeShopSlug(slug);
   const normalizedStatus = String(status).toLowerCase() === 'paused' ? 'paused' : 'active';
   const fetcher = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
@@ -1242,13 +1427,15 @@ export async function updateShopStatus(slug, status, adminKey = 'kutz-superadmin
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey
+          'x-admin-key': cleanKey
         },
         body: JSON.stringify({ status: normalizedStatus })
       });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 503) {
+        return { success: false, status: res.status, error: data?.message || 'Clave maestra denegada.' };
+      }
       if (res.ok) {
-        const data = await res.json();
-        // Update local
         const index = getLocalShopsIndex(storage).map(s => s.slug === cleanSlug ? { ...s, status: normalizedStatus } : s);
         saveLocalShopsIndex(index, storage);
         try {
@@ -1258,7 +1445,7 @@ export async function updateShopStatus(slug, status, adminKey = 'kutz-superadmin
         } catch {
           // ignore
         }
-        return { success: true, slug: cleanSlug, status: normalizedStatus, shop: data.shop };
+        return { success: true, slug: cleanSlug, status: normalizedStatus, shop: data?.shop };
       }
     } catch {
       // fallback to local
@@ -1287,7 +1474,11 @@ export async function updateShopStatus(slug, status, adminKey = 'kutz-superadmin
 /**
  * Super-Admin: Update shop details (pricing, barbers, schedule)
  */
-export async function updateShopConfig(slug, updates, adminKey = 'kutz-superadmin-2026', options = {}) {
+export async function updateShopConfig(slug, updates, adminKey = '', options = {}) {
+  const cleanKey = String(adminKey || '').trim();
+  if (!cleanKey) {
+    return { success: false, status: 401, error: 'Clave de Super-Admin requerida.' };
+  }
   const cleanSlug = normalizeShopSlug(slug);
   const fetcher = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
   const storage = getEffectiveStorage(options.storage);
@@ -1299,14 +1490,18 @@ export async function updateShopConfig(slug, updates, adminKey = 'kutz-superadmi
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': adminKey
+          'x-admin-key': cleanKey
         },
         body: JSON.stringify(updates)
       });
-      if (res.ok) {
-        const data = await res.json();
-        networkShop = data?.shop || null;
+      const data = await res.json().catch(() => null);
+      if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 503) {
+        return { success: false, status: res.status, error: data?.message || 'Clave maestra denegada.' };
       }
+      if (!res.ok) {
+        return { success: false, status: res.status, error: data?.message || 'Error al actualizar barbería.' };
+      }
+      networkShop = data?.shop || null;
     } catch {
       // fallback to local
     }
@@ -1319,8 +1514,8 @@ export async function updateShopConfig(slug, updates, adminKey = 'kutz-superadmi
     const parsed = raw ? JSON.parse(raw) : {};
     updatedShop = networkShop || { ...parsed, ...updates, slug: cleanSlug, updatedAt: Date.now() };
     storage.setItem(`kutz_${cleanSlug}_config`, JSON.stringify(updatedShop));
-    if (updatedShop?.pin && /^\d{4}$/.test(String(updatedShop.pin))) {
-      storage.setItem(`kutz_${cleanSlug}_verified_pin`, String(updatedShop.pin));
+    if (updates?.pin && /^\d{4}$/.test(String(updates.pin))) {
+      storage.setItem(`kutz_${cleanSlug}_verified_pin`, String(updates.pin));
     }
     const index = getLocalShopsIndex(storage).map((s) =>
       s.slug === cleanSlug

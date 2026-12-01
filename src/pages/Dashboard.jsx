@@ -28,6 +28,9 @@ import {
   Ticket,
   Trash2,
   SlidersHorizontal,
+  Lock,
+  History,
+  RotateCcw,
 } from 'lucide-react';
 import { useClients, getFadeAlert } from '../context/ClientContext';
 import { useShop } from '../context/ShopContext';
@@ -36,6 +39,10 @@ import {
   saveLocalShopState,
   dispatchBarberAction,
   calculateHoldExpiration,
+  verifyOwnerPin,
+  updateOwnerPin,
+  listCloudBackups,
+  restoreCloudBackup,
 } from '../lib/syncService';
 import {
   DEFAULT_SHOP_SLUG,
@@ -246,12 +253,33 @@ const Dashboard = () => {
   // Paneles administrativos ocultos por defecto para mantener la vista 100% limpia
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCashierOpen, setIsCashierOpen] = useState(false);
+  const [isCashierUnlocked, setIsCashierUnlocked] = useState(false);
+  const [unlockedOwnerPin, setUnlockedOwnerPin] = useState('');
+  const [cashPinInput, setCashPinInput] = useState('');
+  const [cashPinError, setCashPinError] = useState('');
+  const [cashPinChecking, setCashPinChecking] = useState(false);
+  const [showBackupsPanel, setShowBackupsPanel] = useState(false);
+  const [cloudBackups, setCloudBackups] = useState([]);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [confirmRestoreDate, setConfirmRestoreDate] = useState('');
+  const [backupNotice, setBackupNotice] = useState('');
   const [isServiceDurationsOpen, setIsServiceDurationsOpen] = useState(false);
   const [isScheduleEditorOpen, setIsScheduleEditorOpen] = useState(false);
   const [agendaViewMode, setAgendaViewMode] = useState('timeline'); // 'timeline' (Booksy) | 'cards'
   const [commissionRate, setCommissionRate] = useState(50); // % que se lleva el barbero (50%, 60%, 40%)
   const [chairProductAddon, setChairProductAddon] = useState({}); // { 'SILLÓN 1': true/false }
   const [, setReviewTick] = useState(0);
+
+  useEffect(() => {
+    setIsCashierUnlocked(false);
+    setUnlockedOwnerPin('');
+    setCashPinInput('');
+    setCashPinError('');
+    setShowBackupsPanel(false);
+    setCloudBackups([]);
+    setConfirmRestoreDate('');
+    setBackupNotice('');
+  }, [activeShopSlug]);
 
   // Refresh reviewQueue countdown every 30s
   useEffect(() => {
@@ -398,6 +426,83 @@ const Dashboard = () => {
     } else {
       showToast('⚠️ Guardado en este dispositivo · pendiente de PIN o conexión para subir a la web QR');
     }
+  };
+
+  const handleUpdateOwnerPin = async ({ currentOwnerPin, newOwnerPin }) => {
+    const res = await updateOwnerPin(activeShopSlug, currentOwnerPin, newOwnerPin, shopPin);
+    if (res?.success) {
+      setIsCashierUnlocked(false);
+      setUnlockedOwnerPin('');
+      if (forceSyncNow) await forceSyncNow().catch(() => {});
+    }
+    return res;
+  };
+
+  const handleCashPinUnlock = async (e) => {
+    e.preventDefault();
+    soundFx.playClick();
+    setCashPinError('');
+    const cleanPin = cashPinInput.trim();
+    if (!/^\d{4}$/.test(cleanPin)) {
+      setCashPinError('Introduce un PIN de 4 dígitos.');
+      return;
+    }
+    setCashPinChecking(true);
+    const res = await verifyOwnerPin(activeShopSlug, cleanPin, shopPin);
+    setCashPinChecking(false);
+    if (res?.success) {
+      soundFx.playSuccess();
+      setIsCashierUnlocked(true);
+      setUnlockedOwnerPin(cleanPin);
+      setCashPinInput('');
+    } else {
+      soundFx.playAlert?.();
+      setCashPinError(res?.error || 'PIN de caja incorrecto.');
+    }
+  };
+
+  const handleLockCashbox = () => {
+    soundFx.playClick();
+    setIsCashierUnlocked(false);
+    setUnlockedOwnerPin('');
+    setCashPinInput('');
+    setCashPinError('');
+    setShowBackupsPanel(false);
+    setConfirmRestoreDate('');
+  };
+
+  const handleToggleBackupsPanel = async () => {
+    soundFx.playClick();
+    const nextOpen = !showBackupsPanel;
+    setShowBackupsPanel(nextOpen);
+    setConfirmRestoreDate('');
+    setBackupNotice('');
+    if (nextOpen) {
+      setBackupsLoading(true);
+      const res = await listCloudBackups(activeShopSlug, unlockedOwnerPin || shopPin, shopPin);
+      setBackupsLoading(false);
+      if (res?.success && Array.isArray(res.backups)) {
+        setCloudBackups(res.backups);
+      } else {
+        setBackupNotice(res?.error || 'No hay copias disponibles todavía.');
+      }
+    }
+  };
+
+  const handleRestoreBackup = async (dateKey) => {
+    soundFx.playClick();
+    setBackupsLoading(true);
+    setBackupNotice('');
+    const res = await restoreCloudBackup(activeShopSlug, dateKey, unlockedOwnerPin || shopPin, shopPin);
+    if (res?.success) {
+      if (forceSyncNow) await forceSyncNow().catch(() => {});
+      setConfirmRestoreDate('');
+      setBackupNotice(`✅ Copia del ${dateKey} restaurada correctamente.`);
+      showToast(`✅ Datos restaurados a la copia del ${dateKey}`);
+    } else {
+      setBackupNotice(res?.error || 'Error al restaurar la copia.');
+    }
+    setBackupsLoading(false);
   };
 
   const showToast = (msg) => {
@@ -1317,15 +1422,20 @@ const Dashboard = () => {
             </span>
             <button
               type="button"
+              data-testid="toggle-cashbox-btn"
               onClick={() => {
                 soundFx.playClick();
                 setIsCashierOpen((v) => !v);
               }}
               className="px-2.5 py-1 rounded-lg bg-[#10B981]/20 hover:bg-[#10B981] border border-[#10B981]/50 text-[#34D399] hover:text-[#07090C] font-bold transition-all cursor-pointer flex items-center gap-1"
-              title="Abrir Caja y Reparto de Comisiones"
+              title="Abrir Caja y Reparto de Comisiones (requiere PIN de Dueño)"
             >
-              <Wallet size={13} />
-              <span>Caja {cashierPeriod === 'today' ? 'Hoy' : cashierPeriod === 'week' ? 'Semana' : 'Mes'}: {cashierSummary.grandTotal}€</span>
+              {isCashierUnlocked ? <Wallet size={13} /> : <Lock size={13} />}
+              <span>
+                {isCashierUnlocked
+                  ? `Caja ${cashierPeriod === 'today' ? 'Hoy' : cashierPeriod === 'week' ? 'Semana' : 'Mes'}: ${cashierSummary.grandTotal}€`
+                  : `Caja ${cashierPeriod === 'today' ? 'Hoy' : cashierPeriod === 'week' ? 'Semana' : 'Mes'}`}
+              </span>
             </button>
           </div>
         </div>
@@ -1455,52 +1565,66 @@ const Dashboard = () => {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              {/* Filtro de periodo: Hoy / Semana / Mes */}
-              <div className="inline-flex p-0.5 rounded-lg bg-[#0A0C0F] border border-[#252A36]">
-                {[
-                  { id: 'today', label: 'Hoy' },
-                  { id: 'week', label: 'Semana' },
-                  { id: 'month', label: 'Mes' },
-                ].map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      soundFx.playClick();
-                      setCashierPeriod(p.id);
-                    }}
-                    className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer transition-all ${
-                      cashierPeriod === p.id
-                        ? 'bg-[#10B981] text-[#07090C]'
-                        : 'text-[#9CA3AF] hover:text-white'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
+              {isCashierUnlocked && (
+                <>
+                  {/* Filtro de periodo: Hoy / Semana / Mes */}
+                  <div className="inline-flex p-0.5 rounded-lg bg-[#0A0C0F] border border-[#252A36]">
+                    {[
+                      { id: 'today', label: 'Hoy' },
+                      { id: 'week', label: 'Semana' },
+                      { id: 'month', label: 'Mes' },
+                    ].map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          soundFx.playClick();
+                          setCashierPeriod(p.id);
+                        }}
+                        className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer transition-all ${
+                          cashierPeriod === p.id
+                            ? 'bg-[#10B981] text-[#07090C]'
+                            : 'text-[#9CA3AF] hover:text-white'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
 
-              {[
-                { rate: 50, label: '50%' },
-                { rate: 60, label: '60%' },
-                { rate: 40, label: '40%' },
-              ].map((opt) => (
-                <button
-                  key={opt.rate}
-                  type="button"
-                  onClick={() => {
-                    soundFx.playClick();
-                    setCommissionRate(opt.rate);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer transition-all tabular-nums ${
-                    commissionRate === opt.rate
-                      ? 'bg-[#10B981] text-[#07090C] border-[#34D399]'
-                      : 'bg-[#141820] text-[#D1D5DB] border-[#252A36]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+                  {[
+                    { rate: 50, label: '50%' },
+                    { rate: 60, label: '60%' },
+                    { rate: 40, label: '40%' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.rate}
+                      type="button"
+                      onClick={() => {
+                        soundFx.playClick();
+                        setCommissionRate(opt.rate);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer transition-all tabular-nums ${
+                        commissionRate === opt.rate
+                          ? 'bg-[#10B981] text-[#07090C] border-[#34D399]'
+                          : 'bg-[#141820] text-[#D1D5DB] border-[#252A36]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    data-testid="lock-cashbox-btn"
+                    onClick={handleLockCashbox}
+                    className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Lock size={12} />
+                    <span>Bloquear Caja</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => setIsCashierOpen(false)}
@@ -1521,102 +1645,212 @@ const Dashboard = () => {
             </span>
           </div>
 
-          {/* 4 Indicadores Clave con tabular-nums limpio */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
-            <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#252A36]">
-              <span className="text-xs font-semibold text-[#9CA3AF] block">
-                Total ({cashierPeriod === 'today' ? 'Hoy' : cashierPeriod === 'week' ? 'Semana' : 'Mes'})
-              </span>
-              <span className="text-2xl font-bold text-white mt-0.5 block">
-                {cashierSummary.grandTotal}€
-              </span>
-              <span className="text-xs text-[#34D399]">
-                Productos: {cashierSummary.totalProducts}€
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#252A36]">
-              <span className="text-xs font-semibold text-[#9CA3AF] block">
-                Efectivo / Bizum
-              </span>
-              <span className="text-xl font-bold text-white mt-1 block">
-                {cashierSummary.cashTotal}€ / {cashierSummary.bizumTotal}€
-              </span>
-              <span className="text-xs text-[#9CA3AF]">Arqueo interno</span>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#F59E0B]/40">
-              <span className="text-xs font-semibold text-[#FCD34D] block">
-                Comisión Barberos ({commissionRate}%)
-              </span>
-              <span className="text-2xl font-bold text-[#FBBF24] mt-0.5 block">
-                {cashierSummary.totalBarberPayouts}€
-              </span>
-              <span className="text-xs text-[#9CA3AF]">+20% productos</span>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#10B981]/15 border border-[#10B981]/60">
-              <span className="text-xs font-bold text-[#34D399] block">
-                Neto Local
-              </span>
-              <span className="text-2xl font-bold text-[#34D399] mt-0.5 block">
-                {cashierSummary.totalShopNet}€
-              </span>
-              <span className="text-xs text-white font-medium">
-                {cashierSummary.salesCount} servicios
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
-            {cashierSummary.barberRows.map((row) => (
-              <div
-                key={row.name}
-                className="p-3.5 rounded-xl bg-[#141820] border border-[#252A36] flex items-center justify-between"
-              >
-                <div>
-                  <span className="text-sm font-serif font-bold text-white block">
-                    ✂️ {row.name} ({row.cuts})
+          {!isCashierUnlocked ? (
+            <form
+              data-testid="cashbox-pin-gate"
+              onSubmit={handleCashPinUnlock}
+              className="p-5 rounded-2xl bg-[#0A0C0F] border border-[#252A36] max-w-md mx-auto text-center space-y-3"
+            >
+              <div className="w-11 h-11 rounded-xl bg-[#10B981]/15 border border-[#10B981]/40 text-[#10B981] flex items-center justify-center mx-auto">
+                <Lock size={20} />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Acceso exclusivo de Dueño</h3>
+                <p className="text-xs text-[#9CA3AF] mt-1">
+                  Introduce el PIN de caja (4 dígitos) para ver la facturación, comisiones y copias en la nube.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  data-testid="cashbox-pin-input"
+                  value={cashPinInput}
+                  onChange={(e) => {
+                    setCashPinError('');
+                    setCashPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  }}
+                  placeholder="••••"
+                  aria-label="PIN de Caja"
+                  className="w-32 px-3 py-2.5 rounded-xl bg-[#141820] border border-[#252A36] focus:border-[#10B981] focus:outline-none text-center text-lg font-mono tracking-[0.35em] text-white"
+                  required
+                />
+                <button
+                  type="submit"
+                  data-testid="cashbox-pin-submit"
+                  disabled={cashPinChecking || cashPinInput.length !== 4}
+                  className="px-4 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {cashPinChecking ? 'Verificando...' : 'Desbloquear'}
+                </button>
+              </div>
+              {cashPinError && (
+                <p className="text-xs font-bold text-rose-400">{cashPinError}</p>
+              )}
+            </form>
+          ) : (
+            <>
+              {/* 4 Indicadores Clave con tabular-nums limpio */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#252A36]">
+                  <span className="text-xs font-semibold text-[#9CA3AF] block">
+                    Total ({cashierPeriod === 'today' ? 'Hoy' : cashierPeriod === 'week' ? 'Semana' : 'Mes'})
                   </span>
-                  <span className="text-xs text-[#9CA3AF]">
-                    Generado: <strong className="text-white">{row.totalGenerated}€</strong>
+                  <span className="text-2xl font-bold text-white mt-0.5 block">
+                    {cashierSummary.grandTotal}€
+                  </span>
+                  <span className="text-xs text-[#34D399]">
+                    Productos: {cashierSummary.totalProducts}€
                   </span>
                 </div>
-                <div className="text-right">
-                  <span className="text-xs font-semibold text-[#FCD34D] block">Comisión</span>
-                  <span className="text-base font-bold text-[#34D399]">{row.barberPayout}€</span>
+
+                <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#252A36]">
+                  <span className="text-xs font-semibold text-[#9CA3AF] block">
+                    Efectivo / Bizum
+                  </span>
+                  <span className="text-xl font-bold text-white mt-1 block">
+                    {cashierSummary.cashTotal}€ / {cashierSummary.bizumTotal}€
+                  </span>
+                  <span className="text-xs text-[#9CA3AF]">Arqueo interno</span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#0A0C0F] border border-[#F59E0B]/40">
+                  <span className="text-xs font-semibold text-[#FCD34D] block">
+                    Comisión Barberos ({commissionRate}%)
+                  </span>
+                  <span className="text-2xl font-bold text-[#FBBF24] mt-0.5 block">
+                    {cashierSummary.totalBarberPayouts}€
+                  </span>
+                  <span className="text-xs text-[#9CA3AF]">+20% productos</span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#10B981]/15 border border-[#10B981]/60">
+                  <span className="text-xs font-bold text-[#34D399] block">
+                    Neto Local
+                  </span>
+                  <span className="text-2xl font-bold text-[#34D399] mt-0.5 block">
+                    {cashierSummary.totalShopNet}€
+                  </span>
+                  <span className="text-xs text-white font-medium">
+                    {cashierSummary.salesCount} servicios
+                  </span>
                 </div>
               </div>
-            ))}
-          </div>
 
-          <div className="flex justify-end pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                soundFx.playClick();
-                const lines = cashierSummary.barberRows
-                  .map(
-                    (r) =>
-                      `• ${r.name}: ${r.cuts} cortes (${r.totalGenerated}€) -> Comisión: ${r.barberPayout}€`
-                  )
-                  .join('\n');
-                const periodLabel = cashierPeriod === 'today' ? 'HOY' : cashierPeriod === 'week' ? 'SEMANA' : 'MES';
-                const msg = `📊 *CAJA ${periodLabel} · ${activeShop?.name || 'KUTZ BARBER'}*\n💰 *Total:* ${cashierSummary.grandTotal}€ (💵 Efectivo: ${cashierSummary.cashTotal}€ | 📱 Bizum/Tarjeta: ${cashierSummary.bizumTotal}€)\n\n*Liquidación Barberos (${commissionRate}%):*\n${lines}\n\n✅ *Neto Barbería:* ${cashierSummary.totalShopNet}€`;
-                const phone = String(activeShop?.phone || '').replace(/\D/g, '');
-                const wa = phone.length === 9 ? `34${phone}` : phone;
-                window.open(
-                  `https://wa.me/${wa}?text=${encodeURIComponent(msg)}`,
-                  '_blank',
-                  'noopener,noreferrer'
-                );
-              }}
-              className="btn-author text-xs py-2.5 px-4 cursor-pointer"
-            >
-              <MessageSquare size={15} />
-              <span>Enviar cierre por WhatsApp</span>
-            </button>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+                {cashierSummary.barberRows.map((row) => (
+                  <div
+                    key={row.name}
+                    className="p-3.5 rounded-xl bg-[#141820] border border-[#252A36] flex items-center justify-between"
+                  >
+                    <div>
+                      <span className="text-sm font-serif font-bold text-white block">
+                        ✂️ {row.name} ({row.cuts})
+                      </span>
+                      <span className="text-xs text-[#9CA3AF]">
+                        Generado: <strong className="text-white">{row.totalGenerated}€</strong>
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-xs font-semibold text-[#FCD34D] block">Comisión</span>
+                      <span className="text-base font-bold text-[#34D399]">{row.barberPayout}€</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="cloud-backups-btn"
+                  onClick={handleToggleBackupsPanel}
+                  className="px-3.5 py-2 rounded-xl bg-[#141820] hover:bg-[#1B202B] border border-[#252A36] text-xs font-bold text-[#D1D5DB] hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <History size={14} className="text-[#10B981]" />
+                  <span>Copias en la nube (14 días)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFx.playClick();
+                    const lines = cashierSummary.barberRows
+                      .map(
+                        (r) =>
+                          `• ${r.name}: ${r.cuts} cortes (${r.totalGenerated}€) -> Comisión: ${r.barberPayout}€`
+                      )
+                      .join('\n');
+                    const periodLabel = cashierPeriod === 'today' ? 'HOY' : cashierPeriod === 'week' ? 'SEMANA' : 'MES';
+                    const msg = `📊 *CAJA ${periodLabel} · ${activeShop?.name || 'KUTZ BARBER'}*\n💰 *Total:* ${cashierSummary.grandTotal}€ (💵 Efectivo: ${cashierSummary.cashTotal}€ | 📱 Bizum/Tarjeta: ${cashierSummary.bizumTotal}€)\n\n*Liquidación Barberos (${commissionRate}%):*\n${lines}\n\n✅ *Neto Barbería:* ${cashierSummary.totalShopNet}€`;
+                    const phone = String(activeShop?.phone || '').replace(/\D/g, '');
+                    const wa = phone.length === 9 ? `34${phone}` : phone;
+                    window.open(
+                      `https://wa.me/${wa}?text=${encodeURIComponent(msg)}`,
+                      '_blank',
+                      'noopener,noreferrer'
+                    );
+                  }}
+                  className="btn-author text-xs py-2.5 px-4 cursor-pointer"
+                >
+                  <MessageSquare size={15} />
+                  <span>Enviar cierre por WhatsApp</span>
+                </button>
+              </div>
+
+              {showBackupsPanel && (
+                <div
+                  data-testid="cloud-backups-panel"
+                  className="p-4 rounded-xl bg-[#0A0C0F] border border-[#252A36] space-y-2.5"
+                >
+                  <p className="text-xs font-bold text-[#34D399]">
+                    Instantáneas automáticas en la nube (retención 14 días)
+                  </p>
+                  {backupNotice && <p className="text-xs text-[#FDE68A] font-semibold">{backupNotice}</p>}
+                  {backupsLoading ? (
+                    <p className="text-xs text-[#9CA3AF]">Cargando copias...</p>
+                  ) : cloudBackups.length === 0 ? (
+                    <p className="text-xs text-[#9CA3AF]">
+                      Se creará automáticamente una copia diaria tras el primer movimiento de hoy.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {cloudBackups.map((bk) => (
+                        <div
+                          key={bk.date}
+                          className="px-3 py-2 rounded-lg bg-[#141820] border border-[#252A36] flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-mono font-bold text-white">{bk.date}</span>
+                            <span className="text-[#9CA3AF] ml-2">
+                              {bk.counts?.clients ?? 0} clientes · {bk.counts?.appointments ?? 0} citas · {bk.counts?.sales ?? 0} cobros
+                            </span>
+                          </div>
+                          {confirmRestoreDate === bk.date ? (
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreBackup(bk.date)}
+                              className="px-2.5 py-1 rounded-lg bg-[#10B981] text-[#07090C] font-bold cursor-pointer"
+                            >
+                              Confirmar
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRestoreDate(bk.date)}
+                              className="px-2.5 py-1 rounded-lg bg-[#1B202B] text-[#D1D5DB] hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCcw size={12} /> Restaurar
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
         </section>
       )}
       <section className="luxury-card p-5 border border-[#10B981]/40 space-y-4">
@@ -1720,6 +1954,7 @@ const Dashboard = () => {
             setIsServiceDurationsOpen(false);
           }}
           onSave={handleSaveShopScheduleAndServices}
+          onUpdateOwnerPin={handleUpdateOwnerPin}
         />
 
         {needsPinSync && (

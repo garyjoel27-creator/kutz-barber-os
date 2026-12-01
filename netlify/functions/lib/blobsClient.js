@@ -164,7 +164,7 @@ export function getKutzStore() {
     }
   };
 
-  if (!realStore) return memAdapter;
+  if (!realStore) return { ...memAdapter, getWithMetadata: null };
 
   return {
     async get(key, options = {}) {
@@ -173,6 +173,13 @@ export function getKutzStore() {
       } catch {
         return memAdapter.get(key, options);
       }
+    },
+    async getWithMetadata(key, options = {}) {
+      if (typeof realStore.getWithMetadata === 'function') {
+        return await realStore.getWithMetadata(key, options);
+      }
+      const data = await this.get(key, options);
+      return data === null ? null : { data, etag: null, metadata: {} };
     },
     async getJSON(key) {
       try {
@@ -184,23 +191,25 @@ export function getKutzStore() {
         return memAdapter.getJSON(key);
       }
     },
-    async set(key, value) {
+    async set(key, value, options) {
       await memAdapter.set(key, value);
       try {
-        await realStore.set(key, typeof value === 'string' ? value : JSON.stringify(value));
-      } catch {
+        await realStore.set(key, typeof value === 'string' ? value : JSON.stringify(value), options);
+      } catch (err) {
+        if (options?.onlyIfMatch) throw err;
         // fallback already stored in memoryStore
       }
     },
-    async setJSON(key, value) {
+    async setJSON(key, value, options) {
       await memAdapter.setJSON(key, value);
       try {
         if (typeof realStore.setJSON === 'function') {
-          await realStore.setJSON(key, value);
+          await realStore.setJSON(key, value, options);
         } else {
-          await realStore.set(key, JSON.stringify(value));
+          await realStore.set(key, JSON.stringify(value), options);
         }
-      } catch {
+      } catch (err) {
+        if (options?.onlyIfMatch) throw err;
         // fallback already stored in memoryStore
       }
     },
@@ -320,6 +329,7 @@ export async function getShopConfig(shopSlug) {
 export async function setShopConfig(shopSlug, config) {
   const store = getKutzStore();
   await store.setJSON(`shops/${shopSlug}/config`, config);
+  await bumpShopVersion(shopSlug);
 }
 
 // Appointments Accessor
@@ -332,6 +342,7 @@ export async function getShopAppointments(shopSlug) {
 export async function setShopAppointments(shopSlug, appointments) {
   const store = getKutzStore();
   await store.setJSON(`shops/${shopSlug}/appointments`, appointments);
+  await bumpShopVersion(shopSlug);
 }
 
 // Queue Accessor
@@ -344,6 +355,7 @@ export async function getShopQueue(shopSlug) {
 export async function setShopQueue(shopSlug, queue) {
   const store = getKutzStore();
   await store.setJSON(`shops/${shopSlug}/queue`, queue);
+  await bumpShopVersion(shopSlug);
 }
 
 // Clients Accessor
@@ -369,6 +381,7 @@ export async function getShopClients(shopSlug) {
 export async function setShopClients(shopSlug, clients) {
   const store = getKutzStore();
   await store.setJSON(`shops/${shopSlug}/clients`, clients);
+  await bumpShopVersion(shopSlug);
 }
 
 // Master Index Accessor
@@ -497,4 +510,332 @@ export async function setShopSales(shopSlug, sales) {
   const store = getKutzStore();
   const safeSales = Array.isArray(sales) ? sales.slice(0, 500) : [];
   await store.setJSON(`shops/${shopSlug}/sales`, safeSales);
+  await bumpShopVersion(shopSlug);
+}
+
+// ============================================================================
+// Distributed Atomic CAS Updates, Monotonic Sync Version, Signed Media & Backups
+// ============================================================================
+
+export async function updateJSONAtomic(key, fallbackDefault, mutatorFn) {
+  const store = getKutzStore();
+  if (typeof store.getWithMetadata === 'function') {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const res = await store.getWithMetadata(key, { type: 'json' }).catch(() => null);
+      const current = res?.data ?? fallbackDefault;
+      const nextVal = await mutatorFn(current);
+      try {
+        await store.setJSON(key, nextVal, res?.etag ? { onlyIfMatch: res.etag } : undefined);
+        return nextVal;
+      } catch (err) {
+        if (attempt === 3) throw err;
+        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+      }
+    }
+  }
+  return await withShopLock(`blob:${key}`, async () => {
+    const current = (await store.getJSON(key)) ?? fallbackDefault;
+    const nextVal = await mutatorFn(current);
+    await store.setJSON(key, nextVal);
+    return nextVal;
+  });
+}
+
+export async function getShopVersion(shopSlug) {
+  const store = getKutzStore();
+  const meta = await store.getJSON(`shops/${shopSlug}/meta`);
+  return Number(meta?.version) || 0;
+}
+
+export async function bumpShopVersion(shopSlug) {
+  if (!shopSlug) return 0;
+  const store = getKutzStore();
+  const metaKey = `shops/${shopSlug}/meta`;
+  const prev = await store.getJSON(metaKey);
+  const now = Date.now();
+  const nextVersion = Math.max(now, (Number(prev?.version) || 0) + 1);
+  await store.setJSON(metaKey, { version: nextVersion, updatedAt: now });
+  return nextVersion;
+}
+
+function getMediaSigningSecret(shopPin) {
+  const serverSecret = (typeof process !== 'undefined' && process.env?.ADMIN_SECRET) || 'local-dev-media-key';
+  return crypto.createHmac('sha256', serverSecret).update(String(shopPin || '0000')).digest();
+}
+
+export function signMediaToken(shopSlug, mediaId, shopPin) {
+  const key = getMediaSigningSecret(shopPin);
+  return crypto
+    .createHmac('sha256', key)
+    .update(`${String(shopSlug)}:${String(mediaId)}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function verifyMediaToken(shopSlug, mediaId, sig, shopPin) {
+  if (!sig || !shopSlug || !mediaId) return false;
+  const expected = signMediaToken(shopSlug, mediaId, shopPin);
+  const a = Buffer.from(String(sig), 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function buildSignedMediaUrl(shopSlug, mediaId, shopPin) {
+  const sig = signMediaToken(shopSlug, mediaId, shopPin);
+  return `/api/shops/${encodeURIComponent(shopSlug)}/media/${mediaId}?sig=${sig}`;
+}
+
+export async function putMediaDataUrl(shopSlug, dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return null;
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  const base64Clean = match[2].replace(/\s+/g, '');
+  const approxBytes = Math.floor((base64Clean.length * 3) / 4);
+  if (approxBytes > 2.5 * 1024 * 1024) return null;
+
+  const mediaId = crypto.createHash('sha256').update(base64Clean).digest('hex').slice(0, 24);
+  const store = getKutzStore();
+  await store.setJSON(`shops/${shopSlug}/media/${mediaId}`, {
+    mimeType,
+    base64: base64Clean,
+    updatedAt: Date.now()
+  });
+  return { mediaId, mimeType };
+}
+
+export async function getMediaBlob(shopSlug, mediaId) {
+  if (!mediaId || !/^[a-f0-9]{16,64}$/i.test(String(mediaId))) return null;
+  const store = getKutzStore();
+  const rec = await store.getJSON(`shops/${shopSlug}/media/${mediaId}`);
+  if (!rec || !rec.base64) return null;
+  return {
+    mimeType: rec.mimeType || 'image/jpeg',
+    buffer: Buffer.from(rec.base64, 'base64')
+  };
+}
+
+export async function deleteMediaBlob(shopSlug, mediaId) {
+  if (!mediaId || !/^[a-f0-9]{16,64}$/i.test(String(mediaId))) return;
+  const store = getKutzStore();
+  await store.delete(`shops/${shopSlug}/media/${mediaId}`);
+}
+
+const MEDIA_PATH_RE = /^\/api\/shops\/[^/]+\/media\/([a-f0-9]{16,64})/i;
+
+export function extractMediaIdsFromClient(client) {
+  const ids = new Set();
+  if (!client || typeof client !== 'object') return ids;
+  const inspect = (val) => {
+    if (typeof val !== 'string') return;
+    const m = val.match(MEDIA_PATH_RE);
+    if (m?.[1]) ids.add(m[1]);
+  };
+  inspect(client.avatar);
+  inspect(client.photo);
+  if (Array.isArray(client.treatments)) {
+    for (const t of client.treatments) {
+      inspect(t?.beforePhoto);
+      inspect(t?.afterPhoto);
+      inspect(t?.photo);
+    }
+  }
+  if (Array.isArray(client.gallery)) {
+    for (const g of client.gallery) {
+      if (typeof g === 'string') inspect(g);
+      else if (g && typeof g === 'object') {
+        inspect(g.url);
+        inspect(g.beforePhoto);
+        inspect(g.afterPhoto);
+      }
+    }
+  }
+  return ids;
+}
+
+export async function offloadClientMedia(shopSlug, clientObj, shopPin) {
+  if (!clientObj || typeof clientObj !== 'object') return clientObj;
+  const clone = { ...clientObj };
+  const convertField = async (val) => {
+    if (typeof val !== 'string') return val;
+    if (val.startsWith('data:image/')) {
+      const saved = await putMediaDataUrl(shopSlug, val);
+      if (saved) return buildSignedMediaUrl(shopSlug, saved.mediaId, shopPin);
+    }
+    const existingMatch = val.match(MEDIA_PATH_RE);
+    if (existingMatch?.[1]) {
+      return buildSignedMediaUrl(shopSlug, existingMatch[1], shopPin);
+    }
+    return val;
+  };
+
+  if (clone.avatar) clone.avatar = await convertField(clone.avatar);
+  if (clone.photo) clone.photo = await convertField(clone.photo);
+  if (Array.isArray(clone.treatments)) {
+    clone.treatments = await Promise.all(
+      clone.treatments.map(async (t) => {
+        if (!t || typeof t !== 'object') return t;
+        const copy = { ...t };
+        if (copy.beforePhoto) copy.beforePhoto = await convertField(copy.beforePhoto);
+        if (copy.afterPhoto) copy.afterPhoto = await convertField(copy.afterPhoto);
+        if (copy.photo) copy.photo = await convertField(copy.photo);
+        return copy;
+      })
+    );
+  }
+  if (Array.isArray(clone.gallery)) {
+    clone.gallery = await Promise.all(
+      clone.gallery.map(async (g) => {
+        if (typeof g === 'string') return await convertField(g);
+        if (g && typeof g === 'object') {
+          return {
+            ...g,
+            ...(g.url ? { url: await convertField(g.url) } : {}),
+            ...(g.beforePhoto ? { beforePhoto: await convertField(g.beforePhoto) } : {}),
+            ...(g.afterPhoto ? { afterPhoto: await convertField(g.afterPhoto) } : {})
+          };
+        }
+        return g;
+      })
+    );
+  }
+  return clone;
+}
+
+export function refreshClientMediaSignatures(shopSlug, clients, shopPin) {
+  if (!Array.isArray(clients)) return [];
+  const resign = (val) => {
+    if (typeof val !== 'string') return val;
+    const m = val.match(MEDIA_PATH_RE);
+    if (!m?.[1]) return val;
+    return buildSignedMediaUrl(shopSlug, m[1], shopPin);
+  };
+  return clients.map((c) => {
+    if (!c || typeof c !== 'object') return c;
+    const next = { ...c };
+    if (next.avatar) next.avatar = resign(next.avatar);
+    if (next.photo) next.photo = resign(next.photo);
+    if (Array.isArray(next.treatments)) {
+      next.treatments = next.treatments.map((t) =>
+        t && typeof t === 'object'
+          ? {
+              ...t,
+              ...(t.beforePhoto ? { beforePhoto: resign(t.beforePhoto) } : {}),
+              ...(t.afterPhoto ? { afterPhoto: resign(t.afterPhoto) } : {}),
+              ...(t.photo ? { photo: resign(t.photo) } : {})
+            }
+          : t
+      );
+    }
+    if (Array.isArray(next.gallery)) {
+      next.gallery = next.gallery.map((g) => {
+        if (typeof g === 'string') return resign(g);
+        if (g && typeof g === 'object') {
+          return {
+            ...g,
+            ...(g.url ? { url: resign(g.url) } : {}),
+            ...(g.beforePhoto ? { beforePhoto: resign(g.beforePhoto) } : {}),
+            ...(g.afterPhoto ? { afterPhoto: resign(g.afterPhoto) } : {})
+          };
+        }
+        return g;
+      });
+    }
+    return next;
+  });
+}
+
+export async function cleanupOrphanedClientMedia(shopSlug, deletedClient, remainingClients) {
+  const deletedIds = extractMediaIdsFromClient(deletedClient);
+  if (deletedIds.size === 0) return [];
+  const activeIds = new Set();
+  for (const c of Array.isArray(remainingClients) ? remainingClients : []) {
+    for (const id of extractMediaIdsFromClient(c)) activeIds.add(id);
+  }
+  const removed = [];
+  for (const id of deletedIds) {
+    if (!activeIds.has(id)) {
+      await deleteMediaBlob(shopSlug, id);
+      removed.push(id);
+    }
+  }
+  return removed;
+}
+
+export async function maybeCreateDailySnapshot(shopSlug, { force = false } = {}) {
+  if (!shopSlug) return { created: false };
+  const store = getKutzStore();
+  const today = new Date().toISOString().slice(0, 10);
+  const indexKey = `shops/${shopSlug}/backups/index`;
+  const existing = await store.getJSON(indexKey);
+  const list = Array.isArray(existing) ? existing : [];
+
+  if (!force && list.some((b) => b.date === today)) {
+    return { created: false, date: today };
+  }
+
+  const [appointments, queue, clients, dailySales] = await Promise.all([
+    getShopAppointments(shopSlug),
+    getShopQueue(shopSlug),
+    getShopClients(shopSlug),
+    getShopSales(shopSlug)
+  ]);
+
+  const counts = {
+    clients: clients.length,
+    appointments: appointments.length,
+    queue: queue.length,
+    sales: dailySales.length
+  };
+
+  await store.setJSON(`shops/${shopSlug}/backups/${today}`, {
+    date: today,
+    createdAt: Date.now(),
+    appointments,
+    queue,
+    clients,
+    dailySales
+  });
+
+  const filtered = list.filter((b) => b.date !== today);
+  const nextIndex = [{ date: today, createdAt: Date.now(), counts }, ...filtered]
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const kept = nextIndex.slice(0, 14);
+  const pruned = nextIndex.slice(14);
+  await store.setJSON(indexKey, kept);
+  for (const old of pruned) {
+    if (old?.date) await store.delete(`shops/${shopSlug}/backups/${old.date}`);
+  }
+  return { created: true, date: today, counts };
+}
+
+export async function listShopBackups(shopSlug) {
+  const store = getKutzStore();
+  const list = await store.getJSON(`shops/${shopSlug}/backups/index`);
+  return Array.isArray(list) ? list : [];
+}
+
+export async function restoreShopBackup(shopSlug, dateKey) {
+  if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey))) return null;
+  const store = getKutzStore();
+  const snapshot = await store.getJSON(`shops/${shopSlug}/backups/${dateKey}`);
+  if (!snapshot) return null;
+
+  await setShopAppointments(shopSlug, Array.isArray(snapshot.appointments) ? snapshot.appointments : []);
+  await setShopQueue(shopSlug, Array.isArray(snapshot.queue) ? snapshot.queue : []);
+  await setShopClients(shopSlug, Array.isArray(snapshot.clients) ? snapshot.clients : []);
+  await setShopSales(shopSlug, Array.isArray(snapshot.dailySales) ? snapshot.dailySales : []);
+
+  return {
+    restored: true,
+    date: dateKey,
+    counts: {
+      clients: Array.isArray(snapshot.clients) ? snapshot.clients.length : 0,
+      appointments: Array.isArray(snapshot.appointments) ? snapshot.appointments.length : 0,
+      queue: Array.isArray(snapshot.queue) ? snapshot.queue.length : 0,
+      sales: Array.isArray(snapshot.dailySales) ? snapshot.dailySales.length : 0
+    }
+  };
 }

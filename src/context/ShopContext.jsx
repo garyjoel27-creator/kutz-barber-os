@@ -371,28 +371,33 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
     loadShopConfig(targetSlug, isPublicRoute);
   }, [initialResolvedSlug, activeShopSlug, isPublicRoute, routerLocation?.pathname, routerLocation?.search, storage, loadShopConfig]);
 
-  // Refresh shops list from serverless backend or local fallback
-  const refreshShops = useCallback(async (adminKey = 'kutz-superadmin-2026') => {
+  // Refresh shops list from serverless backend (strict server verification, no hardcoded secrets)
+  const refreshShops = useCallback(async (adminKey = '') => {
+    const cleanKey = String(adminKey || '').trim();
+    if (!cleanKey) {
+      return { success: false, status: 401, error: 'Clave de Super-Admin requerida.', shops: [] };
+    }
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetchAdminShops(adminKey, { storage, fetch: customFetch });
+      const res = await fetchAdminShops(cleanKey, { storage, fetch: customFetch });
       if (res.success && Array.isArray(res.shops)) {
         setShopsList(res.shops);
+        return res;
       }
-      return res.shops;
+      setError(res?.error || 'Clave maestra rechazada.');
+      return { success: false, status: res?.status || 401, error: res?.error || 'Clave maestra rechazada.', shops: [] };
     } catch (err) {
-      setError(err?.message || 'Error al listar barberías');
-      const fallbackList = getLocalShopsIndex(storage);
-      setShopsList(fallbackList);
-      return fallbackList;
+      const msg = err?.message || 'Error al listar barberías';
+      setError(msg);
+      return { success: false, error: msg, shops: [] };
     } finally {
       setIsLoading(false);
     }
   }, [storage, customFetch]);
 
   // Provision new tenant
-  const createShop = useCallback(async (shopData, adminKey = 'kutz-superadmin-2026') => {
+  const createShop = useCallback(async (shopData, adminKey = '') => {
     setError(null);
     const validation = validateTenantConfig(shopData);
     if (!validation.valid) {
@@ -419,7 +424,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
   }, [storage, customFetch, refreshShops]);
 
   // 1-Click status toggle
-  const toggleShopStatus = useCallback(async (slug, adminKey = 'kutz-superadmin-2026') => {
+  const toggleShopStatus = useCallback(async (slug, adminKey = '') => {
     const cleanSlug = normalizeShopSlug(slug);
     const current = shopsList.find((s) => s.slug === cleanSlug) || (cleanSlug === activeShopSlug ? activeShop : null);
     const currentStatus = String(current?.status || '').toLowerCase();
@@ -435,6 +440,14 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
 
     try {
       const res = await apiUpdateShopStatus(cleanSlug, newStatus, adminKey, { storage, fetch: customFetch });
+      if (!res?.success) {
+        setShopsList((prev) =>
+          prev.map((s) => (s.slug === cleanSlug ? { ...s, status: currentStatus } : s))
+        );
+        if (cleanSlug === activeShopSlug) {
+          setActiveShop((prev) => (prev ? { ...prev, status: currentStatus } : prev));
+        }
+      }
       return res;
     } catch (err) {
       // Revert optimistic update on hard error
@@ -450,7 +463,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
   }, [shopsList, activeShopSlug, activeShop, storage, customFetch]);
 
   // Update shop configurations
-  const updateShop = useCallback(async (slug, updates, adminKey = 'kutz-superadmin-2026') => {
+  const updateShop = useCallback(async (slug, updates, adminKey = '') => {
     const cleanSlug = normalizeShopSlug(slug);
     setIsLoading(true);
     setError(null);
@@ -458,7 +471,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
       const res = await apiUpdateShopConfig(cleanSlug, updates, adminKey, { storage, fetch: customFetch });
       if (res.success) {
         if (cleanSlug === activeShopSlug && res.shop) {
-          setActiveShop(res.shop);
+          setActiveShop((prev) => ({ ...res.shop, pin: prev?.pin || res.shop?.pin }));
         }
         await refreshShops(adminKey);
       }

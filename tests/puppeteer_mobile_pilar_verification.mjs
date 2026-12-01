@@ -51,7 +51,7 @@ function startFullStackServer(port = 4195) {
         let webRes;
         if (req.url.startsWith('/api/admin/')) {
           webRes = await adminHandler(webReq, {});
-        } else if (req.url.includes('/sync')) {
+        } else if (req.url.includes('/sync') || req.url.includes('/media/')) {
           webRes = await syncHandler(webReq, {});
         } else {
           webRes = await bookingHandler(webReq, {});
@@ -59,8 +59,12 @@ function startFullStackServer(port = 4195) {
 
         res.statusCode = webRes.status;
         webRes.headers.forEach((val, key) => res.setHeader(key, val));
-        const respText = await webRes.text();
-        res.end(respText);
+        if (webRes.status === 204 || webRes.status === 304) {
+          res.end();
+          return;
+        }
+        const buf = Buffer.from(await webRes.arrayBuffer());
+        res.end(buf);
         return;
       }
 
@@ -288,26 +292,32 @@ async function runVerification() {
     console.log('3. Testing José Barber Hub (/?shop=joseh-barber) & Tactile Agenda Modal at 390x844...');
     const josePage = await browser.newPage();
     const josePageErrors = [];
+    let allowExpected401 = false;
     josePage.on('pageerror', (err) => josePageErrors.push(err.message));
     josePage.on('console', (msg) => {
-      if (msg.type() === 'error') josePageErrors.push(msg.text());
+      if (msg.type() === 'error') {
+        const txt = msg.text();
+        if (allowExpected401 && txt.includes('401')) return;
+        josePageErrors.push(txt);
+      }
     });
     await josePage.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
     await josePage.goto(`${baseUrl}/?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
 
     const joseDashboardState = await josePage.evaluate(() => {
       const rawText = document.body.textContent || '';
+      const toggleBtn = document.querySelector('[data-testid="toggle-cashbox-btn"]');
       return {
         hasJoseChair: rawText.includes('José (Joseh_barber.style)'),
         hasFakeRexChair: rawText.includes('KIKO') || rawText.includes('NICO'),
-        hasZeroCashier: rawText.includes('Caja Hoy: 0€'),
+        cashboxLockedByDefault: Boolean(toggleBtn && !toggleBtn.textContent.includes('€')),
         hasScheduleBtn: Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Horarios y Tarifas'))
       };
     });
 
     assert.strictEqual(joseDashboardState.hasJoseChair, true, 'Dashboard for joseh-barber must display José in Sillón 1');
     assert.strictEqual(joseDashboardState.hasFakeRexChair, false, 'Dashboard for joseh-barber must NOT display REX/KIKO/NICO');
-    assert.strictEqual(joseDashboardState.hasZeroCashier, true, 'Dashboard for joseh-barber must start at 0€ instead of fake 126€');
+    assert.strictEqual(joseDashboardState.cashboxLockedByDefault, true, 'Dashboard Cash Box pill must hide euro totals until Owner PIN is entered');
     assert.strictEqual(joseDashboardState.hasScheduleBtn, true, 'Dashboard must include Horarios y Tarifas modal button');
 
     // Open visual Schedule & Services modal and verify both tabs (Horarios + Carta y Precios)
@@ -321,17 +331,47 @@ async function runVerification() {
     await josePage.evaluate(() => document.querySelector('[aria-label="Cerrar horarios y tarifas"]')?.click());
     await new Promise((r) => setTimeout(r, 120));
 
-    // Verify VeriFactu Shield banner inside Cash/Caja drawer + Private Legal Hub (3 tabs incl. DPA)
-    await josePage.evaluate(() => {
-      const cajaBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Caja Hoy'));
-      if (cajaBtn) cajaBtn.click();
-    });
+    // Verify VeriFactu Shield banner + Cash Box PIN Gate -> wrong PIN fails -> PIN 2023 unlocks -> Lock re-locks
+    await josePage.click('[data-testid="toggle-cashbox-btn"]');
     await new Promise((r) => setTimeout(r, 150));
-    const verifactuOk = await josePage.evaluate(() => {
+    const gateCheck = await josePage.evaluate(() => {
       const banner = document.querySelector('[data-testid="verifactu-shield-banner"]');
-      return Boolean(banner && banner.textContent.includes('No válido como ticket fiscal ni factura (VeriFactu)'));
+      const gate = document.querySelector('[data-testid="cashbox-pin-gate"]');
+      return {
+        verifactuOk: Boolean(banner && banner.textContent.includes('No válido como ticket fiscal ni factura (VeriFactu)')),
+        gateOk: Boolean(gate)
+      };
     });
-    assert.strictEqual(verifactuOk, true, 'Dashboard Cash area must display permanent VeriFactu non-fiscal banner');
+    assert.strictEqual(gateCheck.verifactuOk, true, 'Dashboard Cash area must display permanent VeriFactu non-fiscal banner');
+    assert.strictEqual(gateCheck.gateOk, true, 'Dashboard Cash area must display Owner PIN gate before showing totals');
+
+    await josePage.$eval('[data-testid="cashbox-pin-gate"]', (el) => el.scrollIntoView({ block: 'center' }));
+    await new Promise((r) => setTimeout(r, 80));
+    allowExpected401 = true;
+    await josePage.type('[data-testid="cashbox-pin-input"]', '9999');
+    await josePage.evaluate(() => document.querySelector('[data-testid="cashbox-pin-submit"]')?.click());
+    await new Promise((r) => setTimeout(r, 250));
+    allowExpected401 = false;
+    const wrongStillLocked = await josePage.evaluate(() => Boolean(document.querySelector('[data-testid="cashbox-pin-gate"]')));
+    assert.strictEqual(wrongStillLocked, true, 'Wrong Cash Box PIN must keep totals locked');
+
+    await josePage.click('[data-testid="cashbox-pin-input"]');
+    await josePage.keyboard.press('End');
+    for (let k = 0; k < 6; k++) await josePage.keyboard.press('Backspace');
+    await josePage.type('[data-testid="cashbox-pin-input"]', '2023');
+    await josePage.evaluate(() => document.querySelector('[data-testid="cashbox-pin-submit"]')?.click());
+    await new Promise((r) => setTimeout(r, 400));
+    const unlockedCheck = await josePage.evaluate(() => ({
+      hasZeroTotal: Boolean(document.querySelector('[data-testid="toggle-cashbox-btn"]')?.textContent.includes('0€')),
+      hasBackupsBtn: Boolean(document.querySelector('[data-testid="cloud-backups-btn"]')),
+      hasLockBtn: Boolean(document.querySelector('[data-testid="lock-cashbox-btn"]'))
+    }));
+    assert.strictEqual(unlockedCheck.hasZeroTotal && unlockedCheck.hasBackupsBtn && unlockedCheck.hasLockBtn, true, 'Valid Owner PIN must unlock 0€ total, Cloud Backups button & Lock button');
+
+    await josePage.evaluate(() => document.querySelector('[data-testid="lock-cashbox-btn"]')?.click());
+    await new Promise((r) => setTimeout(r, 120));
+    const relocked = await josePage.evaluate(() => Boolean(document.querySelector('[data-testid="cashbox-pin-gate"]')));
+    assert.strictEqual(relocked, true, 'Clicking Bloquear Caja must immediately re-lock Cash Box');
 
     // Open Private Legal Hub from mobile header icon button
     await josePage.evaluate(() => {
@@ -647,6 +687,17 @@ async function runVerification() {
       document.body.textContent.includes('Cliente Editado VIP') || document.body.textContent.includes('Cliente Persistencia UI')
     );
     assert.strictEqual(clientResurrected, false, 'Deleted client must NOT resurrect after reload');
+
+    // Verify /entrar clean tenant login page on mobile 390x844
+    await josePage.goto(`${baseUrl}/entrar`, { waitUntil: 'networkidle0' });
+    const entrarCheck = await josePage.evaluate(() => ({
+      hasSlug: Boolean(document.querySelector('[data-testid="tenant-slug-input"]')),
+      hasPin: Boolean(document.querySelector('[data-testid="tenant-pin-input"]')),
+      hasSubmit: Boolean(document.querySelector('[data-testid="tenant-login-submit"]')),
+      overflow: document.documentElement.scrollWidth > window.innerWidth
+    }));
+    assert.strictEqual(entrarCheck.hasSlug && entrarCheck.hasPin && entrarCheck.hasSubmit && !entrarCheck.overflow, true, '/entrar tenant login view must render cleanly with 0px overflow');
+
     assert.strictEqual(josePageErrors.length, 0, `Expected 0 runtime page/console errors, got: ${JSON.stringify(josePageErrors)}`);
 
     await josePage.close();

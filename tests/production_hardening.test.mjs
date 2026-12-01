@@ -1,0 +1,360 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect } from './helpers/testHarness.mjs';
+import adminHandler from '../netlify/functions/admin.js';
+import syncHandler from '../netlify/functions/sync.js';
+import { resetMemoryStore, getShopConfig } from '../netlify/functions/lib/blobsClient.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const projectRoot = path.resolve(__dirname, '..');
+
+function walkJsFiles(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkJsFiles(full));
+    else if (/\.(js|jsx|ts|tsx)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+
+// Minimal valid 1x1 PNG base64
+const SAMPLE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+export function registerProductionHardeningTests(runner) {
+  runner.describe('Production Hardening (Auth, Owner PIN, Media Offload, 304 ETag, 14-Day Backups)', () => {
+    runner.it('H1: Zero hardcoded Super-Admin keys exist anywhere in src/', () => {
+      const files = walkJsFiles(path.join(projectRoot, 'src'));
+      const banned = [
+        'kutz-superadmin-2026',
+        'kutz-master-secret-2026',
+        'kutz-super-admin-2026',
+        'kutz_super_admin_secret_2026',
+        'lumina-beauty-admin-2026',
+      ];
+      for (const f of files) {
+        const text = fs.readFileSync(f, 'utf8');
+        for (const token of banned) {
+          expect(text.includes(token)).toBe(false);
+        }
+      }
+    });
+
+    runner.it('H2: Production admin.js requires ADMIN_SECRET (503 if unset, 401 legacy keys, 429 rate-limit, omits PIN on GET)', async () => {
+      resetMemoryStore();
+      const prevContext = process.env.CONTEXT;
+      const prevSecret = process.env.ADMIN_SECRET;
+      try {
+        process.env.CONTEXT = 'production';
+        delete process.env.ADMIN_SECRET;
+
+        const r503 = await adminHandler(
+          new Request('http://localhost/api/admin/shops', {
+            headers: { 'x-admin-key': 'kutz-superadmin-2026', 'x-forwarded-for': '203.0.113.10' },
+          }),
+          {}
+        );
+        expect(r503.status).toBe(503);
+
+        process.env.ADMIN_SECRET = 'kutz_test_prod_secret_987654';
+        for (let i = 0; i < 5; i++) {
+          const r401 = await adminHandler(
+            new Request('http://localhost/api/admin/shops', {
+              headers: { 'x-admin-key': 'kutz-superadmin-2026', 'x-forwarded-for': '203.0.113.10' },
+            }),
+            {}
+          );
+          expect(r401.status).toBe(i === 4 ? 429 : 401);
+        }
+        const r429 = await adminHandler(
+          new Request('http://localhost/api/admin/shops', {
+            headers: { 'x-admin-key': 'kutz_test_prod_secret_987654', 'x-forwarded-for': '203.0.113.10' },
+          }),
+          {}
+        );
+        expect(r429.status).toBe(429);
+
+        const r200 = await adminHandler(
+          new Request('http://localhost/api/admin/shops', {
+            headers: { 'x-admin-key': 'kutz_test_prod_secret_987654', 'x-forwarded-for': '203.0.113.11' },
+          }),
+          {}
+        );
+        expect(r200.status).toBe(200);
+        const data = await r200.json();
+        expect(data.shops.length > 0).toBe(true);
+        expect(data.shops[0].pin).toBeUndefined();
+        expect(data.shops[0].ownerPin).toBeUndefined();
+        expect(data.shops[0].hasPin).toBe(true);
+      } finally {
+        if (prevContext === undefined) delete process.env.CONTEXT;
+        else process.env.CONTEXT = prevContext;
+        if (prevSecret === undefined) delete process.env.ADMIN_SECRET;
+        else process.env.ADMIN_SECRET = prevSecret;
+      }
+    });
+
+    runner.it('H3: Owner PIN verification, custom ownerPin separation & 429 lockout on sync.js', async () => {
+      resetMemoryStore();
+      await getShopConfig('joseh-barber');
+      const slug = 'joseh-barber';
+
+      // Default falls back to shop pin (2023)
+      const okDefault = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023', 'x-forwarded-for': '198.51.100.1' },
+          body: JSON.stringify({ action: 'verify_owner_pin', payload: { ownerPin: '2023' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(okDefault.status).toBe(200);
+
+      // Update to distinct ownerPin 8899
+      const updRes = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023', 'x-forwarded-for': '198.51.100.1' },
+          body: JSON.stringify({ action: 'update_owner_pin', payload: { currentOwnerPin: '2023', newOwnerPin: '8899' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(updRes.status).toBe(200);
+
+      // Staff PIN 2023 must now be rejected for Cash Box
+      const staffDenied = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023', 'x-forwarded-for': '198.51.100.2' },
+          body: JSON.stringify({ action: 'verify_owner_pin', payload: { ownerPin: '2023' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(staffDenied.status).toBe(401);
+
+      // Owner PIN 8899 passes & GET /sync never exposes ownerPin plaintext
+      const ownerOk = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023', 'x-forwarded-for': '198.51.100.2' },
+          body: JSON.stringify({ action: 'verify_owner_pin', payload: { ownerPin: '8899' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(ownerOk.status).toBe(200);
+
+      const getSync = await (
+        await syncHandler(
+          new Request(`http://localhost/api/shops/${slug}/sync`, { headers: { 'x-shop-pin': '2023' } }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(getSync.config.pin).toBeUndefined();
+      expect(getSync.config.ownerPin).toBeUndefined();
+      expect(getSync.config.hasOwnerPin).toBe(true);
+
+      // Brute-force lockout on verify_owner_pin (5 bad tries -> 429)
+      for (let i = 0; i < 5; i++) {
+        const res = await syncHandler(
+          new Request(`http://localhost/api/shops/${slug}/sync`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023', 'x-forwarded-for': '198.51.100.9' },
+            body: JSON.stringify({ action: 'verify_owner_pin', payload: { ownerPin: '0000' } }),
+          }),
+          { params: { shopSlug: slug } }
+        );
+        expect(res.status).toBe(i === 4 ? 429 : 401);
+      }
+    });
+
+    runner.it('H4: Base64 photo offloaded to signed /media/:id?sig=... and physically deleted under RGPD Art. 17', async () => {
+      resetMemoryStore();
+      await getShopConfig('joseh-barber');
+      const slug = 'joseh-barber';
+
+      const upRes = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'upsert_client',
+            payload: {
+              client: {
+                id: 'c-photo-1',
+                name: 'Lucas Foto',
+                phone: '611000222',
+                photo: `data:image/png;base64,${SAMPLE_PNG_BASE64}`,
+              },
+            },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(upRes.status).toBe(200);
+      const upData = await upRes.json();
+      const signedUrl = upData.client.photo;
+      expect(signedUrl.startsWith(`/api/shops/${slug}/media/`)).toBe(true);
+      expect(signedUrl.includes('?sig=')).toBe(true);
+
+      // Valid signed request -> 200 image/png
+      const mediaOk = await syncHandler(new Request(`http://localhost${signedUrl}`), {});
+      expect(mediaOk.status).toBe(200);
+      expect(mediaOk.headers.get('content-type')).toBe('image/png');
+
+      // Tampered sig -> 403
+      const badUrl = signedUrl.replace(/sig=[a-f0-9]+/i, 'sig=deadbeef00000000');
+      const mediaBad = await syncHandler(new Request(`http://localhost${badUrl}`), {});
+      expect(mediaBad.status).toBe(403);
+
+      // Delete client -> physical blob erasure -> 404
+      const delRes = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'delete_client', payload: { clientId: 'c-photo-1' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(delRes.status).toBe(200);
+
+      const mediaGone = await syncHandler(new Request(`http://localhost${signedUrl}`), {});
+      expect(mediaGone.status).toBe(404);
+    });
+
+    runner.it('H5: GET /sync returns ETag, responds 304 Not Modified on If-None-Match, and invalidates after mutation', async () => {
+      resetMemoryStore();
+      await getShopConfig('joseh-barber');
+      const slug = 'joseh-barber';
+
+      // Initial mutation sets monotonic version & creates daily backup
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'upsert_client',
+            payload: { client: { id: 'c-etag-1', name: 'ETag Client', phone: '622333444' } },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+
+      const r1 = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, { headers: { 'x-shop-pin': '2023' } }),
+        { params: { shopSlug: slug } }
+      );
+      expect(r1.status).toBe(200);
+      const etag1 = r1.headers.get('etag');
+      expect(Boolean(etag1)).toBe(true);
+
+      const r304 = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          headers: { 'x-shop-pin': '2023', 'If-None-Match': etag1 },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(r304.status).toBe(304);
+
+      // Mutate -> ETag changes -> old If-None-Match gets 200
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'record_sale',
+            payload: { sale: { id: 'sale-etag-1', amount: 20, method: 'cash' } },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+
+      const r2 = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          headers: { 'x-shop-pin': '2023', 'If-None-Match': etag1 },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(r2.status).toBe(200);
+      expect(r2.headers.get('etag') !== etag1).toBe(true);
+    });
+
+    runner.it('H6: Daily cloud snapshots list + restore (Owner PIN required) & /entrar route exists in App.jsx', async () => {
+      resetMemoryStore();
+      await getShopConfig('joseh-barber');
+      const slug = 'joseh-barber';
+
+      // Create client (automatically creates today snapshot)
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'upsert_client',
+            payload: { client: { id: 'c-bk-1', name: 'Cliente Backup', phone: '655444333' } },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+
+      // Unauthenticated list_backups rejected
+      const listBad = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'list_backups', payload: { ownerPin: '9999' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(listBad.status).toBe(401);
+
+      const listOk = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'list_backups', payload: { ownerPin: '2023' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(listOk.status).toBe(200);
+      const listData = await listOk.json();
+      expect(listData.backups.length >= 1).toBe(true);
+      const todayKey = listData.backups[0].date;
+
+      // Delete client
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'delete_client', payload: { clientId: 'c-bk-1' } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+
+      // Restore backup -> client comes back!
+      const restOk = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'restore_backup', payload: { ownerPin: '2023', date: todayKey } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(restOk.status).toBe(200);
+
+      const afterSync = await (
+        await syncHandler(
+          new Request(`http://localhost/api/shops/${slug}/sync`, { headers: { 'x-shop-pin': '2023' } }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(afterSync.clients.some((c) => c.id === 'c-bk-1')).toBe(true);
+
+      // Verify /entrar route exists in App.jsx
+      const appText = fs.readFileSync(path.join(projectRoot, 'src/App.jsx'), 'utf8');
+      expect(appText.includes('/entrar')).toBe(true);
+    });
+  });
+}

@@ -566,6 +566,15 @@ export function BarberPinLockModal({
             Cancelar y volver a reservas
           </button>
         )}
+
+        <div className="pt-2 border-t border-[#252A36]">
+          <a
+            href="/entrar"
+            className="text-xs font-semibold text-[#9CA3AF] hover:text-[#34D399] transition-colors inline-block"
+          >
+            ¿Entras a otro local? Acceder por código →
+          </a>
+        </div>
       </div>
     </div>
   );
