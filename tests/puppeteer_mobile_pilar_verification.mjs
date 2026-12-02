@@ -391,6 +391,38 @@ async function runVerification() {
     });
     await new Promise((r) => setTimeout(r, 120));
 
+    // Verify Estudio Marketing 9:16 opens from mobile "Más", renders live PNG across all 3 templates + 1:1/9:16 with 0px overflow
+    await josePage.click('[data-testid="mobile-nav-more"]');
+    await josePage.waitForSelector('[data-testid="open-marketing-studio-btn"]');
+    await josePage.click('[data-testid="open-marketing-studio-btn"]');
+    await josePage.waitForSelector('[data-testid="marketing-studio-modal"]');
+    await josePage.waitForSelector('[data-testid="marketing-preview-img"]');
+    await new Promise((r) => setTimeout(r, 250));
+
+    const mktInitial = await josePage.evaluate(() => {
+      const img = document.querySelector('[data-testid="marketing-preview-img"]');
+      return {
+        hasPng: Boolean(img && img.src.startsWith('data:image/png;base64,') && img.src.length > 500),
+        noOverflow: document.documentElement.scrollWidth <= window.innerWidth,
+      };
+    });
+    assert.strictEqual(mktInitial.hasPng, true, 'Estudio Marketing must render a real PNG preview');
+    assert.strictEqual(mktInitial.noOverflow, true, 'Estudio Marketing modal must have 0px horizontal overflow at 390px');
+
+    await josePage.click('[data-testid="marketing-ratio-post"]');
+    await josePage.click('[data-testid="marketing-tpl-before_after"]');
+    await new Promise((r) => setTimeout(r, 300));
+    await josePage.click('[data-testid="marketing-tpl-free_slot"]');
+    await new Promise((r) => setTimeout(r, 350));
+    const mktSwitchOk = await josePage.evaluate(() => {
+      const img = document.querySelector('[data-testid="marketing-preview-img"]');
+      return Boolean(img && img.src.startsWith('data:image/png;base64,') && img.src.length > 500);
+    });
+    assert.strictEqual(mktSwitchOk, true, 'Switching Estudio Marketing templates & 1:1 ratio must render valid PNG previews');
+
+    await josePage.click('[aria-label="Cerrar Estudio Marketing"]');
+    await new Promise((r) => setTimeout(r, 120));
+
     // Tap late afternoon slot 19:00 on VisualAgendaTimeline and verify modal opens centered in viewport (not off-screen top: -188px)
     await josePage.evaluate(() => {
       const slot19 = Array.from(document.querySelectorAll('span')).find((s) => s.textContent.trim() === '19:00');

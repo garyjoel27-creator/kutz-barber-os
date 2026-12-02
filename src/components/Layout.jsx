@@ -23,6 +23,7 @@ import {
   CalendarPlus,
   Clock,
   X,
+  Sparkles,
 } from 'lucide-react';
 import WalkInKioskModal from './WalkInKioskModal';
 import NoShowShieldModal from './NoShowShieldModal';
@@ -32,6 +33,7 @@ import QRPosterModal, { BarberPinLockModal } from './QRPosterModal';
 import LegalComplianceModal from './LegalComplianceModal';
 import ThemePickerModal from './ThemePickerModal';
 import ClientModal from './ClientModal';
+import MarketingStudioModal from './MarketingStudioModal';
 import { useClients } from '../context/ClientContext';
 import { useShop } from '../context/ShopContext';
 import { soundFx } from '../lib/soundFx';
@@ -71,6 +73,7 @@ const Layout = () => {
   const [isPinLocked, setIsPinLocked] = useState(false);
   const [isLegalOpen, setIsLegalOpen] = useState(false);
   const [isThemeOpen, setIsThemeOpen] = useState(false);
+  const [isMarketingOpen, setIsMarketingOpen] = useState(false);
   const [showMoreTools, setShowMoreTools] = useState(false);
   const [isQuickCreateOpen, setIsQuickCreateOpen] = useState(false);
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
@@ -285,6 +288,24 @@ const Layout = () => {
 
               {showMoreTools && (
                 <div className="space-y-2 pl-1 pt-1">
+                  <button
+                    type="button"
+                    data-testid="open-marketing-studio-desktop"
+                    onClick={() => {
+                      soundFx.playClick();
+                      setIsMarketingOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#10B981]/12 hover:bg-[#10B981]/20 border border-[#10B981]/45 flex items-center space-x-3 text-left transition-all cursor-pointer"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-[#10B981] text-[#07090C] flex items-center justify-center shrink-0">
+                      <Sparkles size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-sm font-bold text-white block leading-tight">Estudio Marketing 9:16</span>
+                      <span className="text-xs text-[#34D399] block truncate">Carteles IG, TikTok &amp; Bonos</span>
+                    </div>
+                  </button>
+
                   <button
                     type="button"
                     data-testid="open-theme-picker"
@@ -531,6 +552,7 @@ const Layout = () => {
                 openNoShow: () => setIsNoShowOpen(true),
                 openQRPoster: () => setIsQRPosterOpen(true),
                 openThemePicker: () => setIsThemeOpen(true),
+                openMarketingStudio: () => setIsMarketingOpen(true),
                 openNewClientModal: () => setIsQuickClientModalOpen(true),
                 lockScreen: () => setIsPinLocked(true),
                 activeVertical: 'barber',
@@ -708,6 +730,14 @@ const Layout = () => {
 
             {[
               {
+                icon: Sparkles,
+                title: 'Estudio Marketing 9:16',
+                sub: 'Carteles Antes/Después, Bonos y Huecos para IG/TikTok',
+                testId: 'open-marketing-studio-btn',
+                highlight: true,
+                action: () => setIsMarketingOpen(true),
+              },
+              {
                 icon: QrCode,
                 title: 'Compartir Reservas (QR & WhatsApp)',
                 sub: 'Enlace directo y cartel imprimible',
@@ -755,14 +785,25 @@ const Layout = () => {
                 <button
                   key={item.title}
                   type="button"
+                  data-testid={item.testId || undefined}
                   onClick={() => {
                     soundFx.playClick();
                     setIsMobileMoreOpen(false);
                     item.action();
                   }}
-                  className="w-full p-3.5 rounded-2xl bg-[#1C2029] border border-[#262B36] flex items-center gap-3 text-left cursor-pointer"
+                  className={`w-full p-3.5 rounded-2xl border flex items-center gap-3 text-left cursor-pointer ${
+                    item.highlight
+                      ? 'bg-[#10B981]/12 border-[#10B981]/50'
+                      : 'bg-[#1C2029] border-[#262B36]'
+                  }`}
                 >
-                  <div className="w-9 h-9 rounded-xl bg-[#10B981]/15 text-[#34D399] flex items-center justify-center shrink-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      item.highlight
+                        ? 'bg-[#10B981] text-[#07090C]'
+                        : 'bg-[#10B981]/15 text-[#34D399]'
+                    }`}
+                  >
                     <Icon size={18} />
                   </div>
                   <div className="min-w-0">
@@ -804,6 +845,8 @@ const Layout = () => {
       />
 
       <ThemePickerModal isOpen={isThemeOpen} onClose={() => setIsThemeOpen(false)} />
+
+      <MarketingStudioModal isOpen={isMarketingOpen} onClose={() => setIsMarketingOpen(false)} />
 
       <ClientModal
         isOpen={isQuickClientModalOpen}

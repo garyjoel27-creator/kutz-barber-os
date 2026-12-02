@@ -5,6 +5,13 @@ import { expect } from './helpers/testHarness.mjs';
 import adminHandler from '../netlify/functions/admin.js';
 import syncHandler from '../netlify/functions/sync.js';
 import { resetMemoryStore, getShopConfig } from '../netlify/functions/lib/blobsClient.js';
+import {
+  MARKETING_TEMPLATES,
+  getCanvasDimensions,
+  getClientMarketingPhotos,
+  buildMarketingCaption,
+  buildMarketingFilename,
+} from '../src/lib/marketingStudioUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -355,6 +362,42 @@ export function registerProductionHardeningTests(runner) {
       // Verify /entrar route exists in App.jsx
       const appText = fs.readFileSync(path.join(projectRoot, 'src/App.jsx'), 'utf8');
       expect(appText.includes('/entrar')).toBe(true);
+    });
+
+    runner.it('H7: Estudio Marketing 9:16 templates, dimensions, RGPD photo consent & clean public booking URLs (ZERO PIN/?shop leaks)', () => {
+      expect(MARKETING_TEMPLATES.map((t) => t.id)).toEqual(['before_after', 'bono_promo', 'free_slot']);
+      expect(getCanvasDimensions('story')).toEqual({ width: 1080, height: 1920 });
+      expect(getCanvasDimensions('post')).toEqual({ width: 1080, height: 1080 });
+
+      const shop = { slug: 'joseh-barber', name: "CM Salón D’ Campodónico", pin: '2023', instagramBarber: 'joseh_barber.style' };
+      for (const tpl of ['before_after', 'bono_promo', 'free_slot']) {
+        const caption = buildMarketingCaption({
+          templateId: tpl,
+          shop,
+          shopSlug: 'joseh-barber',
+          origin: 'https://luminadesk-gary.netlify.app',
+          data: { title: 'Bono 4 Cortes VIP', price: '65€', slotLabel: 'HOY · 17:30', serviceName: 'Skin Fade' },
+        });
+        expect(caption.includes('https://luminadesk-gary.netlify.app/r/joseh-barber')).toBe(true);
+        expect(caption.includes('?shop=')).toBe(false);
+        expect(caption.includes('2023')).toBe(false);
+      }
+
+      const consented = getClientMarketingPhotos({
+        id: 'c1',
+        rgpdConsent: { photosMarketing: true },
+        treatments: [{ service: 'Skin Fade', photos: { before: 'data:image/png;base64,AAA', after: 'data:image/png;base64,BBB' } }],
+      });
+      expect(consented.hasMarketingConsent).toBe(true);
+      expect(consented.hasAnyPhoto).toBe(true);
+      expect(consented.afterUrl).toBe('data:image/png;base64,BBB');
+
+      const notConsented = getClientMarketingPhotos({ id: 'c2', photo: 'data:image/png;base64,CCC' });
+      expect(notConsented.hasMarketingConsent).toBe(false);
+      expect(notConsented.afterUrl).toBe('data:image/png;base64,CCC');
+
+      expect(buildMarketingFilename('bono_promo', 'story', 'joseh-barber')).toBe('joseh-barber-bono_promo-9x16.png');
+      expect(buildMarketingFilename('free_slot', 'post', 'joseh-barber')).toBe('joseh-barber-free_slot-1x1.png');
     });
   });
 }
