@@ -23,6 +23,8 @@ import {
   offloadClientMedia,
   refreshClientMediaSignatures,
   cleanupOrphanedClientMedia,
+  offloadMarketingPromosMedia,
+  cleanupOrphanedPromoMedia,
   maybeCreateDailySnapshot,
   listShopBackups,
   restoreShopBackup
@@ -921,8 +923,11 @@ export default async function handler(request, context) {
         });
       }
 
-      // 1-TOUCH ACTION: UPDATE SHOP SCHEDULE / HOURS BY DAY / SERVICES
+      // 1-TOUCH ACTION: UPDATE SHOP SCHEDULE / HOURS BY DAY / SERVICES / MARKETING PROMOS
       if (action === 'update_shop_schedule') {
+        const nextMarketingPromos = Array.isArray(payload.marketingPromos)
+          ? await offloadMarketingPromosMedia(shopSlug, payload.marketingPromos, shop.pin)
+          : undefined;
         const updatedShop = {
           ...shop,
           ...(payload.schedule
@@ -939,11 +944,15 @@ export default async function handler(request, context) {
             : {}),
           ...(Array.isArray(payload.services) ? { services: payload.services } : {}),
           ...(Array.isArray(payload.barbers) && payload.barbers.length > 0 ? { barbers: payload.barbers } : {}),
+          ...(nextMarketingPromos !== undefined ? { marketingPromos: nextMarketingPromos } : {}),
           ...(payload.walkInOpen !== undefined ? { walkInOpen: Boolean(payload.walkInOpen) } : {}),
           ...(typeof payload.themeId === 'string' && payload.themeId.trim() ? { themeId: payload.themeId.trim() } : {}),
           updatedAt: Date.now()
         };
         await setShopConfig(shopSlug, updatedShop);
+        if (nextMarketingPromos !== undefined && Array.isArray(shop.marketingPromos)) {
+          await cleanupOrphanedPromoMedia(shopSlug, shop.marketingPromos, nextMarketingPromos).catch(() => {});
+        }
         await maybeCreateDailySnapshot(shopSlug).catch(() => {});
         await appendAuditLog(shopSlug, 'update_shop_schedule', {
           walkInOpen: updatedShop.walkInOpen !== false,

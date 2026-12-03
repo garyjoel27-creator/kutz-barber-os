@@ -420,6 +420,11 @@ async function runVerification() {
     });
     assert.strictEqual(mktSwitchOk, true, 'Switching Estudio Marketing templates & 1:1 ratio must render valid PNG previews');
 
+    // Switch back to Promo / Producto and publish to public web (/r/joseh-barber)
+    await josePage.click('[data-testid="marketing-tpl-bono_promo"]');
+    await josePage.waitForSelector('[data-testid="marketing-publish-promo-btn"]');
+    await josePage.click('[data-testid="marketing-publish-promo-btn"]');
+    await new Promise((r) => setTimeout(r, 450));
     await josePage.click('[aria-label="Cerrar Estudio Marketing"]');
     await new Promise((r) => setTimeout(r, 120));
 
@@ -689,27 +694,11 @@ async function runVerification() {
     const clientEdited = await josePage.evaluate(() => document.body.textContent.includes('Cliente Editado VIP'));
     assert.strictEqual(clientEdited, true, 'Edited client name must survive reload');
 
-    // Delete via Privacidad & RGPD -> Derecho de Supresión -> Confirmar borrado -> Reload
-    await josePage.evaluate(() => {
-      const rgpdTab = Array.from(document.querySelectorAll('button')).find((b) =>
-        b.textContent.includes('Privacidad & RGPD')
-      );
-      rgpdTab?.click();
-    });
-    await josePage.waitForSelector('[data-testid="arsopol-panel"]');
-    await josePage.evaluate(() => {
-      const delBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-        b.textContent.includes('Derecho de Supresión')
-      );
-      delBtn?.click();
-    });
-    await new Promise((r) => setTimeout(r, 120));
-    await josePage.evaluate(() => {
-      const confirmBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-        b.textContent.includes('Confirmar borrado')
-      );
-      confirmBtn?.click();
-    });
+    // Delete directly via visible header "Eliminar" button -> centered modal -> Confirm -> Reload
+    await josePage.waitForSelector('[data-testid="delete-client-header-btn"]');
+    await josePage.click('[data-testid="delete-client-header-btn"]');
+    await josePage.waitForSelector('[data-testid="delete-client-confirm-modal"]');
+    await josePage.click('[data-testid="confirm-delete-client-btn"]');
     await new Promise((r) => setTimeout(r, 500));
 
     // Reload /clients & verify deleted client stayed deleted (no resurrection!)
@@ -719,6 +708,18 @@ async function runVerification() {
       document.body.textContent.includes('Cliente Editado VIP') || document.body.textContent.includes('Cliente Persistencia UI')
     );
     assert.strictEqual(clientResurrected, false, 'Deleted client must NOT resurrect after reload');
+
+    // Verify published Marketing Promo renders & is clickable on public portal /r/joseh-barber
+    await josePage.goto(`${baseUrl}/r/joseh-barber`, { waitUntil: 'networkidle0' });
+    await josePage.waitForSelector('[data-testid="public-marketing-promos"]');
+    const pubPromoOk = await josePage.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+      hasBookBtn: Boolean(document.querySelector('[data-testid="public-promo-book-btn"]')),
+    }));
+    assert.strictEqual(pubPromoOk.overflow, false, 'Public /r/joseh-barber with promo must have 0px overflow');
+    assert.strictEqual(pubPromoOk.hasBookBtn, true, 'Public /r/joseh-barber must show clickable promo book button');
+    await josePage.click('[data-testid="public-promo-book-btn"]');
+    await josePage.waitForSelector('[data-testid="selected-promo-banner"]');
 
     // Verify /entrar clean tenant login page on mobile 390x844
     await josePage.goto(`${baseUrl}/entrar`, { waitUntil: 'networkidle0' });

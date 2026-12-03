@@ -651,6 +651,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
           ...(patch.schedule ? { schedule: patch.schedule } : {}),
           ...(Array.isArray(patch.services) ? { services: patch.services } : {}),
           ...(Array.isArray(patch.barbers) && patch.barbers.length > 0 ? { barbers: patch.barbers } : {}),
+          ...(Array.isArray(patch.marketingPromos) ? { marketingPromos: patch.marketingPromos } : {}),
           ...(patch.walkInOpen !== undefined ? { walkInOpen: Boolean(patch.walkInOpen) } : {}),
           updatedAt
         };
@@ -662,7 +663,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
         return updated;
       });
       if (!isPublicRoute && typeof dispatchBarberAction === 'function') {
-        return await dispatchBarberAction(
+        const res = await dispatchBarberAction(
           activeShopSlug,
           'update_shop_schedule',
           patch,
@@ -670,6 +671,19 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
           customFetch,
           storage
         );
+        if (res?.config && Array.isArray(res.config.marketingPromos)) {
+          setActiveShop((prev) => {
+            if (!prev) return prev;
+            const synced = { ...prev, marketingPromos: res.config.marketingPromos };
+            try {
+              storage.setItem(`kutz_${activeShopSlug}_config`, JSON.stringify(synced));
+            } catch {
+              // ignore
+            }
+            return synced;
+          });
+        }
+        return res;
       }
       return { success: true, remoteSynced: false };
     },

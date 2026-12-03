@@ -763,6 +763,55 @@ export async function cleanupOrphanedClientMedia(shopSlug, deletedClient, remain
   return removed;
 }
 
+export async function offloadMarketingPromosMedia(shopSlug, promos, shopPin) {
+  if (!Array.isArray(promos)) return [];
+  const cleanList = promos.filter((p) => p && typeof p === 'object').slice(0, 8);
+  const out = [];
+  for (const p of cleanList) {
+    let imageUrl = typeof p.imageUrl === 'string' ? p.imageUrl.trim() : '';
+    if (imageUrl.startsWith('data:image/')) {
+      const saved = await putMediaDataUrl(shopSlug, imageUrl);
+      if (saved) imageUrl = buildSignedMediaUrl(shopSlug, saved.mediaId, shopPin);
+    } else if (imageUrl) {
+      const m = imageUrl.match(MEDIA_PATH_RE);
+      if (m?.[1]) imageUrl = buildSignedMediaUrl(shopSlug, m[1], shopPin);
+    }
+    out.push({
+      id: String(p.id || `promo-${Date.now()}-${out.length}`).slice(0, 48),
+      title: String(p.title || 'Promoción').trim().slice(0, 60),
+      price: String(p.price || '').trim().slice(0, 20),
+      detail: String(p.detail || '').trim().slice(0, 140),
+      cta: String(p.cta || 'Reservar ahora').trim().slice(0, 80),
+      serviceId: String(p.serviceId || '').trim().slice(0, 48),
+      imageUrl,
+      active: p.active !== false,
+      createdAt: Number(p.createdAt) || Date.now()
+    });
+  }
+  return out;
+}
+
+export async function cleanupOrphanedPromoMedia(shopSlug, prevPromos, nextPromos) {
+  const extract = (list) => {
+    const ids = new Set();
+    for (const p of Array.isArray(list) ? list : []) {
+      const m = typeof p?.imageUrl === 'string' ? p.imageUrl.match(MEDIA_PATH_RE) : null;
+      if (m?.[1]) ids.add(m[1]);
+    }
+    return ids;
+  };
+  const oldIds = extract(prevPromos);
+  const keepIds = extract(nextPromos);
+  const removed = [];
+  for (const id of oldIds) {
+    if (!keepIds.has(id)) {
+      await deleteMediaBlob(shopSlug, id);
+      removed.push(id);
+    }
+  }
+  return removed;
+}
+
 export async function maybeCreateDailySnapshot(shopSlug, { force = false } = {}) {
   if (!shopSlug) return { created: false };
   const store = getKutzStore();

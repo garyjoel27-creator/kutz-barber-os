@@ -32,9 +32,9 @@ export const MARKETING_TEMPLATES = [
   },
   {
     id: 'bono_promo',
-    label: 'Bono VIP',
-    badge: 'BONO EXCLUSIVO',
-    subtitle: 'Cartel de bonos y promociones del local',
+    label: 'Promo / Producto',
+    badge: 'PROMO EXCLUSIVA',
+    subtitle: 'Sube foto de producto o bono y publícala para reservar',
   },
   {
     id: 'free_slot',
@@ -99,6 +99,12 @@ export function buildPublicBookingLink(shopSlug, origin = '') {
   const resolvedOrigin =
     origin || (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'https://luminadesk-gary.netlify.app');
   return buildCustomerPortalUrl(resolvedOrigin, cleanSlug);
+}
+
+export function buildPromoBookingLink(shopSlug, promoId = '', origin = '') {
+  const base = buildPublicBookingLink(shopSlug, origin);
+  const cleanId = String(promoId || '').trim();
+  return cleanId ? `${base}?promo=${encodeURIComponent(cleanId)}` : base;
 }
 
 /**
@@ -453,86 +459,147 @@ export async function renderMarketingPosterCanvas({
   } else if (templateId === 'bono_promo') {
     const centerX = W / 2;
     ctx.textAlign = 'center';
+    const promoImg = data.promoImageUrl ? await loadCanvasImage(data.promoImageUrl) : null;
 
     // Etiqueta superior
     ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
-    drawRoundedRect(ctx, centerX - 240, isPost ? 72 : 130, 480, 56, 28);
+    drawRoundedRect(ctx, centerX - 240, isPost ? 60 : 108, 480, 54, 27);
     ctx.fill();
     ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
     ctx.lineWidth = 2;
     ctx.stroke();
 
     ctx.fillStyle = '#FBBF24';
-    ctx.font = '800 24px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText('★  BONO EXCLUSIVO DEL LOCAL  ★', centerX, isPost ? 109 : 167);
+    ctx.font = '800 23px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillText(
+      promoImg ? '★  PROMOCIÓN & PRODUCTO DESTACADO  ★' : '★  BONO EXCLUSIVO DEL LOCAL  ★',
+      centerX,
+      isPost ? 96 : 144
+    );
 
     // Nombre del local
     ctx.fillStyle = '#D1D5DB';
-    ctx.font = '700 32px "Space Grotesk", system-ui, sans-serif';
-    ctx.fillText(shopName.toUpperCase().slice(0, 34), centerX, isPost ? 186 : 270);
+    ctx.font = '700 30px "Space Grotesk", system-ui, sans-serif';
+    ctx.fillText(shopName.toUpperCase().slice(0, 34), centerX, isPost ? 160 : 226);
 
-    // Tarjeta central del Bono
-    const cardX = 76;
-    const cardW = W - 152;
-    const cardY = isPost ? 226 : 340;
-    const cardH = isPost ? 590 : 1060;
+    // Tarjeta central del Bono / Producto
+    const cardX = 72;
+    const cardW = W - 144;
+    const cardY = isPost ? 192 : 276;
+    const cardH = isPost ? 645 : 1220;
 
     const cardGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
     cardGrad.addColorStop(0, '#161D2A');
     cardGrad.addColorStop(1, '#0E131C');
     ctx.fillStyle = cardGrad;
-    drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 42);
+    drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 40);
     ctx.fill();
     ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
     ctx.lineWidth = 3;
     ctx.stroke();
 
-    // Título del bono
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = isPost ? '800 62px "Space Grotesk", system-ui, sans-serif' : '800 76px "Space Grotesk", system-ui, sans-serif';
-    const titleLines = wrapTextLines(ctx, data.title || 'Bono 4 Cortes VIP', cardW - 96, 2);
-    const titleStartY = isPost ? cardY + 115 : cardY + 190;
-    titleLines.forEach((line, idx) => {
-      ctx.fillText(line, centerX, titleStartY + idx * (isPost ? 72 : 88));
-    });
+    if (promoImg) {
+      // Diseño con foto protagonista del producto o promoción
+      const imgPad = 28;
+      const imgW = cardW - imgPad * 2;
+      const imgH = isPost ? 320 : 620;
+      const imgX = cardX + imgPad;
+      const imgY = cardY + imgPad;
 
-    // Medallón de precio
-    const priceY = isPost ? cardY + 290 : cardY + 475;
-    const pillW = 360;
-    const pillH = isPost ? 124 : 156;
-    const priceGrad = ctx.createLinearGradient(centerX - pillW / 2, priceY, centerX + pillW / 2, priceY + pillH);
-    priceGrad.addColorStop(0, gold);
-    priceGrad.addColorStop(1, '#D97706');
-    ctx.fillStyle = priceGrad;
-    drawRoundedRect(ctx, centerX - pillW / 2, priceY, pillW, pillH, 32);
-    ctx.fill();
+      ctx.save();
+      drawRoundedRect(ctx, imgX, imgY, imgW, imgH, 28);
+      ctx.clip();
+      drawCoverImage(ctx, promoImg, imgX, imgY, imgW, imgH);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = 2.5;
+      drawRoundedRect(ctx, imgX, imgY, imgW, imgH, 28);
+      ctx.stroke();
 
-    ctx.fillStyle = '#090C11';
-    ctx.font = isPost ? '900 76px "Space Grotesk", system-ui, sans-serif' : '900 94px "Space Grotesk", system-ui, sans-serif';
-    ctx.fillText(String(data.price || '65€').slice(0, 12), centerX, priceY + (isPost ? 88 : 110));
+      // Etiqueta flotante de precio sobre la esquina de la foto
+      if (String(data.price || '').trim()) {
+        const pW = 240;
+        const pH = 88;
+        const pX = imgX + imgW - pW - 22;
+        const pY = imgY + imgH - pH - 22;
+        const pGrad = ctx.createLinearGradient(pX, pY, pX + pW, pY + pH);
+        pGrad.addColorStop(0, gold);
+        pGrad.addColorStop(1, '#D97706');
+        ctx.fillStyle = pGrad;
+        drawRoundedRect(ctx, pX, pY, pW, pH, 24);
+        ctx.fill();
+        ctx.fillStyle = '#090C11';
+        ctx.font = '900 50px "Space Grotesk", system-ui, sans-serif';
+        ctx.fillText(String(data.price).slice(0, 12), pX + pW / 2, pY + 62);
+      }
 
-    // Detalle
-    ctx.fillStyle = '#E5E7EB';
-    ctx.font = isPost ? '600 28px "Plus Jakarta Sans", system-ui, sans-serif' : '600 34px "Plus Jakarta Sans", system-ui, sans-serif';
-    const detailLines = wrapTextLines(
-      ctx,
-      data.detail || '4 cortes completos · Ahorra 15€ · Válido 6 meses',
-      cardW - 110,
-      3
-    );
-    const detailY = priceY + pillH + (isPost ? 62 : 95);
-    detailLines.forEach((line, idx) => {
-      ctx.fillText(line, centerX, detailY + idx * (isPost ? 40 : 48));
-    });
+      // Título debajo de la foto
+      const textStartY = imgY + imgH + (isPost ? 72 : 110);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = isPost ? '800 48px "Space Grotesk", system-ui, sans-serif' : '800 64px "Space Grotesk", system-ui, sans-serif';
+      const titleLines = wrapTextLines(ctx, data.title || 'Promoción Especial', cardW - 84, 2);
+      titleLines.forEach((line, idx) => {
+        ctx.fillText(line, centerX, textStartY + idx * (isPost ? 56 : 74));
+      });
 
-    // CTA dentro de la tarjeta
-    const ctaY = cardY + cardH - (isPost ? 42 : 76);
-    ctx.fillStyle = '#34D399';
-    ctx.font = '700 26px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(String(data.cta || 'Pide tu bono en recepción o reserva online').slice(0, 50), centerX, ctaY);
+      // Detalle
+      const detY = textStartY + titleLines.length * (isPost ? 56 : 74) + (isPost ? 18 : 34);
+      ctx.fillStyle = '#D1D5DB';
+      ctx.font = isPost ? '600 25px "Plus Jakarta Sans", system-ui, sans-serif' : '600 31px "Plus Jakarta Sans", system-ui, sans-serif';
+      const detailLines = wrapTextLines(ctx, data.detail || '', cardW - 96, 3);
+      detailLines.forEach((line, idx) => {
+        ctx.fillText(line, centerX, detY + idx * (isPost ? 34 : 44));
+      });
+
+      const ctaY = cardY + cardH - (isPost ? 32 : 56);
+      ctx.fillStyle = '#34D399';
+      ctx.font = '700 25px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(String(data.cta || 'Pica el enlace y resérvalo al instante').slice(0, 50), centerX, ctaY);
+    } else {
+      // Diseño tipográfico clásico sin foto
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = isPost ? '800 62px "Space Grotesk", system-ui, sans-serif' : '800 76px "Space Grotesk", system-ui, sans-serif';
+      const titleLines = wrapTextLines(ctx, data.title || 'Bono 4 Cortes VIP', cardW - 96, 2);
+      const titleStartY = isPost ? cardY + 125 : cardY + 220;
+      titleLines.forEach((line, idx) => {
+        ctx.fillText(line, centerX, titleStartY + idx * (isPost ? 72 : 88));
+      });
+
+      const priceY = isPost ? cardY + 295 : cardY + 510;
+      const pillW = 360;
+      const pillH = isPost ? 124 : 156;
+      const priceGrad = ctx.createLinearGradient(centerX - pillW / 2, priceY, centerX + pillW / 2, priceY + pillH);
+      priceGrad.addColorStop(0, gold);
+      priceGrad.addColorStop(1, '#D97706');
+      ctx.fillStyle = priceGrad;
+      drawRoundedRect(ctx, centerX - pillW / 2, priceY, pillW, pillH, 32);
+      ctx.fill();
+
+      ctx.fillStyle = '#090C11';
+      ctx.font = isPost ? '900 76px "Space Grotesk", system-ui, sans-serif' : '900 94px "Space Grotesk", system-ui, sans-serif';
+      ctx.fillText(String(data.price || '65€').slice(0, 12), centerX, priceY + (isPost ? 88 : 110));
+
+      ctx.fillStyle = '#E5E7EB';
+      ctx.font = isPost ? '600 28px "Plus Jakarta Sans", system-ui, sans-serif' : '600 34px "Plus Jakarta Sans", system-ui, sans-serif';
+      const detailLines = wrapTextLines(
+        ctx,
+        data.detail || '4 cortes completos · Ahorra 15€ · Válido 6 meses',
+        cardW - 110,
+        3
+      );
+      const detailY = priceY + pillH + (isPost ? 62 : 95);
+      detailLines.forEach((line, idx) => {
+        ctx.fillText(line, centerX, detailY + idx * (isPost ? 40 : 48));
+      });
+
+      const ctaY = cardY + cardH - (isPost ? 42 : 76);
+      ctx.fillStyle = '#34D399';
+      ctx.font = '700 26px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(String(data.cta || 'Pide tu bono en recepción o reserva online').slice(0, 50), centerX, ctaY);
+    }
 
     // Pie de reserva
-    const footerBaseY = isPost ? H - 140 : H - 290;
+    const footerBaseY = isPost ? H - 150 : H - 275;
     ctx.fillStyle = accent;
     drawRoundedRect(ctx, 110, footerBaseY, W - 220, 74, 22);
     ctx.fill();

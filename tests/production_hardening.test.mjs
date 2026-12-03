@@ -4,12 +4,15 @@ import { fileURLToPath } from 'node:url';
 import { expect } from './helpers/testHarness.mjs';
 import adminHandler from '../netlify/functions/admin.js';
 import syncHandler from '../netlify/functions/sync.js';
+import bookingHandler from '../netlify/functions/booking.js';
 import { resetMemoryStore, getShopConfig } from '../netlify/functions/lib/blobsClient.js';
+import { SYNC_INTERVAL_MS } from '../src/lib/syncService.js';
 import {
   MARKETING_TEMPLATES,
   getCanvasDimensions,
   getClientMarketingPhotos,
   buildMarketingCaption,
+  buildPromoBookingLink,
   buildMarketingFilename,
 } from '../src/lib/marketingStudioUtils.js';
 
@@ -398,6 +401,68 @@ export function registerProductionHardeningTests(runner) {
 
       expect(buildMarketingFilename('bono_promo', 'story', 'joseh-barber')).toBe('joseh-barber-bono_promo-9x16.png');
       expect(buildMarketingFilename('free_slot', 'post', 'joseh-barber')).toBe('joseh-barber-free_slot-1x1.png');
+      expect(buildPromoBookingLink('joseh-barber', 'promo-1', 'https://luminadesk-gary.netlify.app')).toBe(
+        'https://luminadesk-gary.netlify.app/r/joseh-barber?promo=promo-1'
+      );
+      expect(SYNC_INTERVAL_MS).toBe(60000);
+    });
+
+    runner.it('H8: Marketing Promos with photo offload to signed Blobs, expose in /public-state & clean up on removal', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+      await getShopConfig(slug);
+
+      const pubRes = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'update_shop_schedule',
+            payload: {
+              marketingPromos: [
+                {
+                  id: 'promo-wax-1',
+                  title: 'Cera Mate + Corte VIP',
+                  price: '28€',
+                  detail: 'Incluye cera de peinado profesional',
+                  imageUrl: `data:image/png;base64,${SAMPLE_PNG_BASE64}`,
+                  active: true,
+                },
+              ],
+            },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(pubRes.status).toBe(200);
+      const pubData = await pubRes.json();
+      const savedPromo = pubData.config.marketingPromos[0];
+      expect(savedPromo.imageUrl.startsWith(`/api/shops/${slug}/media/`)).toBe(true);
+      expect(savedPromo.imageUrl.includes('?sig=')).toBe(true);
+
+      const imgOk = await syncHandler(new Request(`http://localhost${savedPromo.imageUrl}`), {});
+      expect(imgOk.status).toBe(200);
+
+      const publicStateRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/public-state`),
+        { params: { shopSlug: slug } }
+      );
+      expect(publicStateRes.status).toBe(200);
+      const publicState = await publicStateRes.json();
+      expect(publicState.shop.marketingPromos.length).toBe(1);
+      expect(publicState.shop.marketingPromos[0].title).toBe('Cera Mate + Corte VIP');
+
+      // Remove promo -> orphaned blob erased -> 404
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'update_shop_schedule', payload: { marketingPromos: [] } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      const imgGone = await syncHandler(new Request(`http://localhost${savedPromo.imageUrl}`), {});
+      expect(imgGone.status).toBe(404);
     });
   });
 }

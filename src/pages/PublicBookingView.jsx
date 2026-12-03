@@ -283,6 +283,47 @@ export default function PublicBookingView() {
   const [copiedPortalLink, setCopiedPortalLink] = useState(false);
   const [installPromptEvent, setInstallPromptEvent] = useState(null);
   const [currentStep, setCurrentStep] = useState(1); // 1: Servicio, 2: Día y Hora, 3: Confirmar
+  const [selectedPromo, setSelectedPromo] = useState(null);
+
+  const marketingPromos = useMemo(
+    () =>
+      Array.isArray(effectiveShop?.marketingPromos)
+        ? effectiveShop.marketingPromos.filter((p) => p && p.active !== false)
+        : [],
+    [effectiveShop?.marketingPromos]
+  );
+
+  const handleSelectPromo = (promo) => {
+    if (!promo) return;
+    soundFx.playClick();
+    setSelectedPromo(promo);
+    if (promo.serviceId && services.some((s) => s.id === promo.serviceId)) {
+      setSelectedServiceId(promo.serviceId);
+    }
+    const promoTag = `Promo / Producto: ${promo.title}${promo.price ? ` (${promo.price})` : ''}`;
+    setNotes((prev) => {
+      const cleanPrev = String(prev || '').trim();
+      if (!cleanPrev || cleanPrev.startsWith('Promo / Producto:')) return promoTag;
+      return `${promoTag} · ${cleanPrev}`;
+    });
+    setBookingMode('appointment');
+    setCurrentStep(2);
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || marketingPromos.length === 0 || selectedPromo) return;
+    const promoParam = new URLSearchParams(window.location.search).get('promo');
+    if (!promoParam) return;
+    const match = marketingPromos.find((p) => String(p.id) === String(promoParam));
+    if (match) {
+      setSelectedPromo(match);
+      if (match.serviceId && services.some((s) => s.id === match.serviceId)) {
+        setSelectedServiceId(match.serviceId);
+      }
+      const promoTag = `Promo / Producto: ${match.title}${match.price ? ` (${match.price})` : ''}`;
+      setNotes((prev) => (String(prev || '').trim() ? prev : promoTag));
+    }
+  }, [marketingPromos, selectedPromo, services]);
 
   const portalUrl = useMemo(() => buildCustomerPortalUrl('', activeShopSlug), [activeShopSlug]);
   const isInAppBrowser = useMemo(() => {
@@ -1336,8 +1377,94 @@ export default function PublicBookingView() {
                     })}
                   </div>
 
-                  {/* PASO 1: Selecciona Servicio */}
+                  {/* Insignia de Promo/Producto seleccionado en cualquier paso */}
+                  {selectedPromo && (
+                    <div
+                      data-testid="selected-promo-banner"
+                      className="p-3 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/50 flex items-center justify-between gap-2 text-left"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#FBBF24] block">
+                          Promo / Producto seleccionado
+                        </span>
+                        <p className="text-xs font-bold text-white truncate">
+                          {selectedPromo.title} {selectedPromo.price ? `· ${selectedPromo.price}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPromo(null)}
+                        className="px-2.5 py-1 rounded-lg bg-[#0A0C0F]/70 text-[11px] font-semibold text-[#D1D5DB] hover:text-white shrink-0 cursor-pointer"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  )}
+
+                  {/* PASO 1: Promos Destacadas + Selecciona Servicio */}
                   {currentStep === 1 && (
+                  <>
+                  {marketingPromos.length > 0 && (
+                    <div
+                      data-testid="public-marketing-promos"
+                      className="p-4 rounded-xl bg-gradient-to-b from-[#171C26] to-[#12161E] border border-[#F59E0B]/40 space-y-3 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#FBBF24] flex items-center gap-1.5">
+                          <Sparkles size={14} />
+                          <span>Promociones y Productos Destacados</span>
+                        </h3>
+                        <span className="text-[11px] text-[#9CA3AF]">Pica para reservar</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {marketingPromos.map((promo) => (
+                          <div
+                            key={promo.id}
+                            className="rounded-xl overflow-hidden bg-[#0E1219] border border-[#252A36] hover:border-[#10B981]/60 transition-all flex flex-col"
+                          >
+                            {promo.imageUrl && (
+                              <div className="relative h-36 w-full bg-[#0A0C0F] overflow-hidden">
+                                <img
+                                  src={promo.imageUrl}
+                                  alt={promo.title}
+                                  className="w-full h-full object-cover"
+                                />
+                                {promo.price && (
+                                  <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-[#F59E0B] text-[#07090C] text-xs font-black shadow-md">
+                                    {promo.price}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                              <div>
+                                <div className="flex items-start justify-between gap-2">
+                                  <p className="text-sm font-bold text-white leading-snug">{promo.title}</p>
+                                  {!promo.imageUrl && promo.price && (
+                                    <span className="px-2 py-0.5 rounded-md bg-[#F59E0B] text-[#07090C] text-xs font-black shrink-0">
+                                      {promo.price}
+                                    </span>
+                                  )}
+                                </div>
+                                {promo.detail && (
+                                  <p className="text-xs text-[#9CA3AF] mt-1 line-clamp-2">{promo.detail}</p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="public-promo-book-btn"
+                                onClick={() => handleSelectPromo(promo)}
+                                className="w-full py-2.5 px-3 rounded-lg bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                              >
+                                <span>Reservar esta promo →</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="p-4 rounded-xl bg-[#141820]/90 border border-[#252A36] space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#9CA3AF] flex items-center gap-1.5">
@@ -1428,6 +1555,7 @@ export default function PublicBookingView() {
                       <ArrowRight size={17} />
                     </button>
                   </div>
+                  </>
                   )}
 
                   {/* PASO 2: Barbero + Día y Hora */}

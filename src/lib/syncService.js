@@ -19,7 +19,7 @@ import {
 } from './shopUtils.js';
 
 // Configuration Constants
-export const SYNC_INTERVAL_MS = 20000;
+export const SYNC_INTERVAL_MS = 60000; // 60s background sync (+ instant sync on focus/mutation)
 export const HOLD_DURATION_MS = 10 * 60 * 1000; // 10 minutes
 export const DEFAULT_SHOP_SLUG = 'kutz-madrid';
 

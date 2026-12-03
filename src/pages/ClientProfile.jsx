@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Camera,
   ArrowLeft,
@@ -597,6 +598,20 @@ const ClientProfile = () => {
           >
             <Edit3 size={15} />
             <span>Editar ficha</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="delete-client-header-btn"
+            onClick={() => {
+              soundFx.playClick();
+              setIsConfirmDeleteOpen(true);
+            }}
+            className="px-3.5 py-2.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-400 hover:text-red-300 text-sm font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            title="Eliminar cliente permanentemente (Art. 17 RGPD)"
+          >
+            <Trash2 size={15} />
+            <span>Eliminar</span>
           </button>
 
           <button
@@ -1902,6 +1917,61 @@ const ClientProfile = () => {
         client={client}
         treatment={exportTreatment}
       />
+
+      {/* MODAL 7: Confirmación visible para Eliminar Cliente (Art. 17 RGPD) */}
+      {isConfirmDeleteOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setIsConfirmDeleteOpen(false)}
+            className="fixed inset-0 z-[95] bg-[#07090C]/80 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              data-testid="delete-client-confirm-modal"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-[#161920] border border-red-500/40 rounded-3xl p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-red-500/15 border border-red-500/40 text-red-400 flex items-center justify-center shrink-0">
+                  <Trash2 size={20} />
+                </div>
+                <div>
+                  <h3 className="text-lg font-serif font-bold text-white">Eliminar cliente</h3>
+                  <p className="text-xs text-[#9CA3AF]">Borrado definitivo (Art. 17 RGPD)</p>
+                </div>
+              </div>
+
+              <p className="text-sm text-[#D1D5DB] leading-relaxed">
+                ¿Seguro que quieres eliminar a <strong className="text-white">{client.name}</strong>? Se borrarán permanentemente su ficha, historial de cortes, fotos y firma.
+              </p>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#262B36]">
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmDeleteOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-[#1C2029] hover:bg-[#252A36] border border-[#262B36] text-sm font-semibold text-[#D1D5DB] cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-delete-client-btn"
+                  onClick={() => {
+                    soundFx.playClick();
+                    deleteClient(client.id);
+                    setIsConfirmDeleteOpen(false);
+                    navigate('/clients');
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 size={15} />
+                  <span>Sí, eliminar</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

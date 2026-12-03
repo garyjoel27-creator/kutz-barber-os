@@ -304,7 +304,10 @@ export default async function handler(request, context) {
         googleReviewUrl: shop.googleReviewUrl || '',
         barbers,
         services: shop.services,
-        schedule: shop.schedule
+        schedule: shop.schedule,
+        marketingPromos: Array.isArray(shop.marketingPromos)
+          ? shop.marketingPromos.filter((p) => p && p.active !== false)
+          : []
       },
       date: targetDate,
       closedOnDate: !isDayOpen,
