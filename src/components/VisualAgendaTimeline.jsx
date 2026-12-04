@@ -13,9 +13,15 @@ import {
   RotateCcw,
   Clock,
   Edit3,
+  MessageSquare,
 } from 'lucide-react';
 import { soundFx } from '../lib/soundFx';
-import { getShopLocalDateTime, matchClientsByQuery, getActiveBarbers } from '../lib/shopUtils';
+import {
+  buildAppointmentWhatsAppConfirmationUrl,
+  getShopLocalDateTime,
+  matchClientsByQuery,
+  getActiveBarbers,
+} from '../lib/shopUtils';
 
 const DEFAULT_START_HOUR = 8;
 const DEFAULT_END_HOUR = 22;
@@ -145,6 +151,7 @@ export default function VisualAgendaTimeline({
   barberName = 'José',
   schedule = {},
   shop = null,
+  shopSlug = '',
   quickCreateTrigger = 0,
   onReschedule,
   onApprove,
@@ -906,6 +913,29 @@ export default function VisualAgendaTimeline({
                           <Sparkles size={11} />
                         </button>
                       )}
+                      {!isBlock && (
+                        <a
+                          href={buildAppointmentWhatsAppConfirmationUrl({
+                            shop,
+                            shopSlug: shopSlug || shop?.slug || '',
+                            clientName: apt.clientName || apt.matchedClient?.name || 'Cliente',
+                            phone: apt.clientPhone || apt.phone || apt.matchedClient?.phone || '',
+                            serviceName: apt.serviceName || 'Corte',
+                            date: apt.date || selectedDate || '',
+                            timeSlot: apt.timeSlot || apt.time || '',
+                            barberName: apt.barberName || '',
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid="timeline-wa-btn"
+                          onClick={() => soundFx.playClick()}
+                          className="p-1.5 min-h-[30px] min-w-[30px] rounded-lg bg-[#141820]/90 hover:bg-[#10B981] border border-[#10B981]/50 text-[#34D399] hover:text-[#07090C] flex items-center justify-center cursor-pointer transition-colors"
+                          title="Confirmar cita por WhatsApp"
+                          aria-label="Confirmar cita por WhatsApp"
+                        >
+                          <MessageSquare size={11} />
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleOpenEditModal(apt)}
@@ -1176,6 +1206,29 @@ export default function VisualAgendaTimeline({
                   <span>🔒 Bloquear Descanso</span>
                 </button>
               </div>
+
+              {modalMode === 'edit' && editingApt && !editingApt.isBlock && (
+                <a
+                  href={buildAppointmentWhatsAppConfirmationUrl({
+                    shop,
+                    shopSlug: shopSlug || shop?.slug || '',
+                    clientName: quickName || editingApt.clientName || 'Cliente',
+                    phone: quickPhone || editingApt.clientPhone || editingApt.phone || '',
+                    serviceName: quickServiceName || editingApt.serviceName || 'Corte',
+                    date: editingApt.date || selectedDate || '',
+                    timeSlot: quickSlot || editingApt.timeSlot || editingApt.time || '',
+                    barberName: editingApt.barberName || barberName || '',
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="modal-whatsapp-confirm-btn"
+                  onClick={() => soundFx.playClick()}
+                  className="py-3 px-3.5 min-h-[46px] rounded-xl bg-[#141820] hover:bg-[#10B981] text-[#34D399] hover:text-[#07090C] border border-[#10B981]/50 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <MessageSquare size={14} />
+                  <span>Confirmar WhatsApp</span>
+                </a>
+              )}
 
               {modalMode === 'edit' && editingApt && onDelete && (
                 <button

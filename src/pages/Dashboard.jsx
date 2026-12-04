@@ -46,6 +46,7 @@ import {
 } from '../lib/syncService';
 import {
   DEFAULT_SHOP_SLUG,
+  buildAppointmentWhatsAppConfirmationUrl,
   buildCustomerPortalUrl,
   buildWhatsAppUrl,
   getShopLocalDateTime,
@@ -266,6 +267,7 @@ const Dashboard = () => {
   const [isServiceDurationsOpen, setIsServiceDurationsOpen] = useState(false);
   const [isScheduleEditorOpen, setIsScheduleEditorOpen] = useState(false);
   const [agendaViewMode, setAgendaViewMode] = useState('timeline'); // 'timeline' (Booksy) | 'cards'
+  const [waConfirmPrompt, setWaConfirmPrompt] = useState(null);
   const [commissionRate, setCommissionRate] = useState(50); // % que se lleva el barbero (50%, 60%, 40%)
   const [chairProductAddon, setChairProductAddon] = useState({}); // { 'SILLÓN 1': true/false }
   const [, setReviewTick] = useState(0);
@@ -279,6 +281,7 @@ const Dashboard = () => {
     setCloudBackups([]);
     setConfirmRestoreDate('');
     setBackupNotice('');
+    setWaConfirmPrompt(null);
   }, [activeShopSlug]);
 
   // Refresh reviewQueue countdown every 30s
@@ -1149,6 +1152,29 @@ const Dashboard = () => {
     } else {
       showToast(`✓ Cita de ${apt.clientName} (${apt.timeSlot}) confirmada.`);
     }
+
+    const effectivePhone = apt.clientPhone || apt.phone || serverClient?.phone || apt.matchedClient?.phone || '';
+    const effectiveName = apt.clientName || serverClient?.name || apt.matchedClient?.name || 'Cliente';
+    const whatsappUrl =
+      res?.serverData?.whatsappUrl ||
+      buildAppointmentWhatsAppConfirmationUrl({
+        shop: activeShop,
+        shopSlug: activeShopSlug,
+        clientName: effectiveName,
+        phone: effectivePhone,
+        serviceName: apt.serviceName || 'Corte',
+        date: apt.date || '',
+        timeSlot: apt.timeSlot || apt.time || '',
+        barberName: apt.barberName || '',
+      });
+    setWaConfirmPrompt({
+      clientName: effectiveName,
+      phone: effectivePhone,
+      date: apt.date || '',
+      timeSlot: apt.timeSlot || apt.time || '',
+      serviceName: apt.serviceName || 'Corte',
+      whatsappUrl,
+    });
   };
 
   // Ajustar duración manual de una cita en agenda (-15m / +15m)
@@ -1228,6 +1254,30 @@ const Dashboard = () => {
         ? `🔒 Hora ${created.timeSlot} bloqueada (${created.durationMinutes}m)`
         : `✓ Cita de ${created.clientName} añadida a las ${created.timeSlot}`
     );
+
+    if (!created.isBlock) {
+      const matched =
+        (created.matchedClientId && clients.find((c) => String(c.id) === String(created.matchedClientId))) ||
+        clients.find((c) => String(c.name || '').toLowerCase().trim() === String(created.clientName || '').toLowerCase().trim());
+      const effectivePhone = created.clientPhone || created.phone || matched?.phone || '';
+      setWaConfirmPrompt({
+        clientName: created.clientName,
+        phone: effectivePhone,
+        date: created.date || '',
+        timeSlot: created.timeSlot || created.time || '',
+        serviceName: created.serviceName || 'Corte',
+        whatsappUrl: buildAppointmentWhatsAppConfirmationUrl({
+          shop: activeShop,
+          shopSlug: activeShopSlug,
+          clientName: created.clientName,
+          phone: effectivePhone,
+          serviceName: created.serviceName || 'Corte',
+          date: created.date || '',
+          timeSlot: created.timeSlot || created.time || '',
+          barberName: created.barberName || '',
+        }),
+      });
+    }
   };
 
   // Eliminar cita o bloqueo de descanso de la agenda en 1 toque
@@ -1963,6 +2013,44 @@ const Dashboard = () => {
           </div>
         )}
 
+        {waConfirmPrompt && (
+          <div
+            data-testid="whatsapp-confirm-banner"
+            className="p-3.5 rounded-2xl bg-[#10B981]/15 border-2 border-[#10B981]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_6px_25px_rgba(16,185,129,0.2)]"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-black uppercase tracking-wider text-[#34D399] flex items-center gap-1.5">
+                <MessageSquare size={14} />
+                <span>Confirmación por WhatsApp lista</span>
+              </p>
+              <p className="text-sm font-bold text-white truncate mt-0.5">
+                {waConfirmPrompt.clientName} · {waConfirmPrompt.date || 'Hoy'} {waConfirmPrompt.timeSlot}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={waConfirmPrompt.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="send-whatsapp-confirm-link"
+                onClick={() => soundFx.playClick()}
+                className="px-4 py-2.5 min-h-[42px] rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-black uppercase flex items-center gap-1.5 shadow-md"
+              >
+                <MessageSquare size={14} />
+                <span>Enviar WhatsApp al Cliente</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setWaConfirmPrompt(null)}
+                aria-label="Cerrar aviso WhatsApp"
+                className="p-2 min-h-[42px] min-w-[42px] rounded-xl bg-[#141820] border border-[#252A36] text-[#9CA3AF] hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {agendaViewMode === 'timeline' ? (
           <VisualAgendaTimeline
             appointments={enrichedAppointments}
@@ -1972,6 +2060,7 @@ const Dashboard = () => {
             barberName={activeShop?.barbers?.find((b) => b.available !== false)?.name || activeShop?.barbers?.[0]?.name || 'José'}
             schedule={activeShop?.schedule || {}}
             shop={activeShop}
+            shopSlug={activeShopSlug}
             quickCreateTrigger={quickCreateAptTick}
             onReschedule={handleRescheduleAppointment}
             onApprove={handleApproveAppointment}
@@ -2149,6 +2238,27 @@ const Dashboard = () => {
                           <span>✓ Aceptar Cita</span>
                         </button>
 
+                        <a
+                          href={buildAppointmentWhatsAppConfirmationUrl({
+                            shop: activeShop,
+                            shopSlug: activeShopSlug,
+                            clientName: apt.clientName || matched?.name || 'Cliente',
+                            phone: apt.clientPhone || apt.phone || matched?.phone || '',
+                            serviceName: apt.serviceName || 'Corte',
+                            date: apt.date || '',
+                            timeSlot: apt.timeSlot || apt.time || '',
+                            barberName: apt.barberName || '',
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => soundFx.playClick()}
+                          className="py-2.5 px-3 rounded-xl bg-[#141820] hover:bg-[#1B202B] border border-[#10B981]/50 text-[#34D399] text-xs font-bold flex items-center justify-center gap-1"
+                          title="Enviar confirmación de cita por WhatsApp"
+                        >
+                          <MessageSquare size={14} />
+                          <span>WhatsApp</span>
+                        </a>
+
                         <button
                           type="button"
                           onClick={() => handleRejectAppointment(apt)}
@@ -2170,34 +2280,26 @@ const Dashboard = () => {
                           <span>Pasar al Sillón</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            soundFx.playClick();
-                            const digits = String(apt.clientPhone || '').replace(
-                              /\D/g,
-                              ''
-                            );
-                            const wa =
-                              digits.length === 9 ? `34${digits}` : digits;
-                            if (wa.length >= 9) {
-                              const msg = `¡Hola ${apt.clientName}! Te confirmamos tu cita hoy a las ${apt.timeSlot} en ${
-                                activeShop?.name || 'KUTZ Barber'
-                              }. ¡Te esperamos! 💈`;
-                              window.open(
-                                `https://wa.me/${wa}?text=${encodeURIComponent(
-                                  msg
-                                )}`,
-                                '_blank',
-                                'noopener,noreferrer'
-                              );
-                            }
-                          }}
-                          className="py-2.5 px-3 rounded-xl bg-[#141820] hover:bg-[#1B202B] border border-[#262C3A] text-[#34D399] text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        <a
+                          href={buildAppointmentWhatsAppConfirmationUrl({
+                            shop: activeShop,
+                            shopSlug: activeShopSlug,
+                            clientName: apt.clientName || matched?.name || 'Cliente',
+                            phone: apt.clientPhone || apt.phone || matched?.phone || '',
+                            serviceName: apt.serviceName || 'Corte',
+                            date: apt.date || '',
+                            timeSlot: apt.timeSlot || apt.time || '',
+                            barberName: apt.barberName || '',
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => soundFx.playClick()}
+                          className="py-2.5 px-3 rounded-xl bg-[#141820] hover:bg-[#1B202B] border border-[#10B981]/50 text-[#34D399] text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                          title="Enviar confirmación de cita por WhatsApp"
                         >
                           <MessageSquare size={14} />
                           <span>WhatsApp</span>
-                        </button>
+                        </a>
 
                         <button
                           type="button"

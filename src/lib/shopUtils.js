@@ -735,3 +735,25 @@ export function getActiveBarbers(shop, fallbackName = 'Barbero Titular') {
   const active = list.filter((b) => b && b.available !== false);
   return active.length > 0 ? active : list;
 }
+
+export function buildAppointmentWhatsAppConfirmationUrl({
+  shop = null,
+  shopSlug = '',
+  clientName = 'Cliente',
+  phone = '',
+  serviceName = 'Corte / Servicio',
+  date = '',
+  timeSlot = '',
+  barberName = '',
+  origin = '',
+} = {}) {
+  const firstName = String(clientName || 'crack').trim().split(' ')[0] || 'crack';
+  const shopName = shop?.name || 'KUTZ Barber';
+  const targetSlug = shopSlug || shop?.slug || DEFAULT_SHOP_SLUG;
+  const portalUrl = buildCustomerPortalUrl(origin, targetSlug);
+  const whenParts = [date, timeSlot ? `a las ${timeSlot}` : ''].filter(Boolean).join(' ');
+  const barberLine = barberName && barberName !== 'Cualquiera' ? `\n💈 Barbero: ${barberName}` : '';
+  const addressLine = shop?.address ? `\n📍 ${shop.address}` : '';
+  const msg = `¡Buenas ${firstName}! 💈 Tu cita en *${shopName}* queda CONFIRMADA:\n📅 ${whenParts || 'Próxima cita'}\n✂️ Servicio: ${serviceName}${barberLine}${addressLine}\n\n¡Te esperamos! Para tu próxima reserva en 10 seg 👉 ${portalUrl}`;
+  return buildWhatsAppUrl(phone, msg);
+}

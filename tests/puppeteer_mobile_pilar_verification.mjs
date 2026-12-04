@@ -658,7 +658,16 @@ async function runVerification() {
       );
       saveApt?.click();
     });
-    await new Promise((r) => setTimeout(r, 450));
+    await josePage.waitForSelector('[data-testid="whatsapp-confirm-banner"]', { timeout: 4000 });
+    const kutzWaCheck = await josePage.evaluate(() => ({
+      bannerHref: document.querySelector('[data-testid="send-whatsapp-confirm-link"]')?.getAttribute('href') || '',
+      timelineHref: document.querySelector('[data-testid="timeline-wa-btn"]')?.getAttribute('href') || '',
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+    assert.strictEqual(kutzWaCheck.bannerHref.includes('https://wa.me/34612998877'), true, 'WhatsApp confirmation banner must contain client link');
+    assert.strictEqual(kutzWaCheck.timelineHref.includes('https://wa.me/'), true, 'Timeline appointment card must have 1-tap WhatsApp link');
+    assert.strictEqual(kutzWaCheck.overflow, false, 'WhatsApp banner must keep 0px horizontal overflow');
+    await new Promise((r) => setTimeout(r, 350));
     await josePage.reload({ waitUntil: 'networkidle0' });
     await new Promise((r) => setTimeout(r, 350));
     const aptPersisted = await josePage.evaluate(() => document.body.textContent.includes('Cliente Persistencia UI'));

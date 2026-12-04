@@ -8,7 +8,7 @@ import bookingHandler from '../netlify/functions/booking.js';
 import { resetMemoryStore, getShopConfig, setShopClients, getShopClients } from '../netlify/functions/lib/blobsClient.js';
 import { SYNC_INTERVAL_MS, mergeSyncedClients } from '../src/lib/syncService.js';
 import { dedupeClientsByPhone, upsertClientInList } from '../src/lib/clientDedupe.js';
-import { checkPublicClientPhoneStatus } from '../src/lib/shopUtils.js';
+import { checkPublicClientPhoneStatus, buildAppointmentWhatsAppConfirmationUrl } from '../src/lib/shopUtils.js';
 import {
   MARKETING_TEMPLATES,
   getCanvasDimensions,
@@ -653,6 +653,27 @@ export function registerProductionHardeningTests(runner) {
       expect(syncData.appointments.length).toBe(1);
       expect(syncData.appointments[0].clientName).toBe('Sergio Privado VIP');
       expect(syncData.appointments[0].matchedClientId).toBe('c-mat-1');
+    });
+
+    runner.it('H11: buildAppointmentWhatsAppConfirmationUrl formats 1-tap WhatsApp confirmation link cleanly', () => {
+      const url = buildAppointmentWhatsAppConfirmationUrl({
+        shop: { slug: 'joseh-barber', name: "CM Salón D’ Campodónico", address: 'Av. Alcalde Ginés 2' },
+        shopSlug: 'joseh-barber',
+        clientName: 'Carlos Pérez',
+        phone: '611 222 333',
+        serviceName: 'Skin Fade',
+        date: '2026-12-21',
+        timeSlot: '11:30',
+        barberName: 'José',
+        origin: 'https://luminadesk-gary.netlify.app',
+      });
+      expect(url.startsWith('https://wa.me/34611222333?text=')).toBe(true);
+      const decoded = decodeURIComponent(url.split('?text=')[1]);
+      expect(decoded.includes('CONFIRMADA')).toBe(true);
+      expect(decoded.includes('11:30')).toBe(true);
+      expect(decoded.includes('Skin Fade')).toBe(true);
+      expect(decoded.includes('https://luminadesk-gary.netlify.app/r/joseh-barber')).toBe(true);
+      expect(decoded.includes('2023')).toBe(false);
     });
   });
 }
