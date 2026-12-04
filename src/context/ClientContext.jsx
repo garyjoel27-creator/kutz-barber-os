@@ -3,6 +3,7 @@ import { saveClientsToStorage, loadClientsFromStorage, safeGetItem, safeSetItem,
 import { ShopContext } from './ShopContext';
 import { DEFAULT_SHOP_SLUG, buildWhatsAppUrl, isPublicBookingPath } from '../lib/shopUtils';
 import { dispatchBarberAction, getShopStorageKeys, recordLocalDeletion } from '../lib/syncService';
+import { dedupeClientsByPhone, upsertClientInList } from '../lib/clientDedupe';
 
 const ClientContext = createContext();
 
@@ -736,7 +737,7 @@ export const ClientProvider = ({ children }) => {
     }));
   };
 
-  const addClient = (clientData) => {
+  const addClient = (clientData, options = {}) => {
     const now = Date.now();
     const avatarUrl = clientData?.avatar || clientData?.photo || '';
     const customFields = Array.isArray(clientData?.customFields) ? clientData.customFields : [];
@@ -757,16 +758,13 @@ export const ClientProvider = ({ children }) => {
       treatments: Array.isArray(clientData?.treatments) ? clientData.treatments : [],
       updatedAt: now
     };
-    const existingList = clientsRef.current || [];
-    const alreadyIdx = existingList.findIndex((c) => String(c.id) === String(newClient.id));
-    const nextList =
-      alreadyIdx !== -1
-        ? existingList.map((c, idx) => (idx === alreadyIdx ? { ...c, ...newClient } : c))
-        : [newClient, ...existingList];
+    const { list: nextList, client: canonical } = upsertClientInList(clientsRef.current || [], newClient);
     clientsRef.current = nextList;
     setClients(nextList);
-    syncClientUpsert(newClient);
-    return newClient;
+    if (!options?.skipSync) {
+      syncClientUpsert(canonical);
+    }
+    return canonical;
   };
 
   const getClient = (id) => {
@@ -918,7 +916,9 @@ export const ClientProvider = ({ children }) => {
   const importClientsBackup = (importedClients) => {
     if (Array.isArray(importedClients) && importedClients.length > 0) {
       const now = Date.now();
-      const stamped = importedClients.map((c) => ({ ...c, updatedAt: c.updatedAt || now }));
+      const stamped = dedupeClientsByPhone(
+        importedClients.map((c) => ({ ...c, updatedAt: c.updatedAt || now }))
+      );
       clientsRef.current = stamped;
       setClients(stamped);
       stamped.forEach((c) => syncClientUpsert(c));

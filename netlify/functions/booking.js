@@ -6,12 +6,17 @@ import {
   setShopQueue,
   getShopClients,
   normalizePhone,
+  normalizePhoneKey,
+  hashClientIp,
+  getRateLimitState,
+  setRateLimitState,
   withShopLock
 } from './lib/blobsClient.js';
 
 export const config = {
   path: [
     "/api/shops/:shopSlug/public-state",
+    "/api/shops/:shopSlug/client-status",
     "/api/shops/:shopSlug/booking"
   ]
 };
@@ -182,6 +187,79 @@ export default async function handler(request, context) {
     });
   }
 
+  // --- ROUTE 0: GET/POST /api/shops/:shopSlug/client-status (RGPD-safe phone recognition) ---
+  if (url.pathname.includes('/client-status') || url.searchParams.get('action') === 'client-status') {
+    let rawPhone = url.searchParams.get('phone') || '';
+    if (method === 'POST') {
+      try {
+        const body = await request.json();
+        rawPhone = body?.phone || body?.clientPhone || rawPhone;
+      } catch {
+        // ignore invalid json
+      }
+    }
+    const normPhoneKey = normalizePhoneKey(rawPhone);
+    if (!normPhoneKey) {
+      return new Response(JSON.stringify({
+        success: true,
+        recognized: false,
+        hasActiveBono: false,
+        isWalkInOnly: false
+      }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store, max-age=0'
+        }
+      });
+    }
+
+    const ipHash = hashClientIp(request);
+    const rlScope = `client_status_${ipHash}`;
+    const now = Date.now();
+    const rlState = (await getRateLimitState(shopSlug, rlScope)) || { attempts: 0, windowStart: now };
+    if (rlState.windowStart && now - rlState.windowStart > 15 * 60 * 1000) {
+      rlState.attempts = 0;
+      rlState.windowStart = now;
+    }
+    if ((rlState.attempts || 0) >= 30) {
+      return new Response(JSON.stringify({ success: false, error: 'rate_limited', recognized: false }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+      });
+    }
+    await setRateLimitState(shopSlug, rlScope, {
+      attempts: (rlState.attempts || 0) + 1,
+      windowStart: rlState.windowStart || now
+    });
+
+    const shopClients = await getShopClients(shopSlug);
+    const matched = Array.isArray(shopClients)
+      ? shopClients.find((c) => normalizePhoneKey(c.phone) === normPhoneKey)
+      : null;
+
+    const hasActiveBono = Boolean(
+      matched &&
+      Array.isArray(matched.bonos) &&
+      matched.bonos.some((b) => Number(b?.usedSessions ?? b?.used ?? 0) < Number(b?.totalSessions ?? b?.total ?? 0))
+    );
+
+    return new Response(JSON.stringify({
+      success: true,
+      recognized: Boolean(matched),
+      hasActiveBono,
+      isWalkInOnly: Boolean(matched && (matched.isWalkInOnly || Number(matched.noShowCount || 0) >= 2))
+    }), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store, max-age=0'
+      }
+    });
+  }
+
   // --- ROUTE 1: GET /api/shops/:shopSlug/public-state ---
   if (method === 'GET' && (url.pathname.includes('/public-state') || url.searchParams.get('action') === 'public-state')) {
     const now = Date.now();
@@ -339,8 +417,24 @@ export default async function handler(request, context) {
     }
 
     const { type, clientName, clientPhone, indicativeStyle } = body;
-    if (!clientName || !clientPhone) {
-      return new Response(JSON.stringify({ success: false, error: 'validation_error', message: 'Nombre y teléfono son obligatorios.' }), {
+    const normalizedClientPhone = normalizePhone(clientPhone);
+    const clientPhoneKey = normalizePhoneKey(clientPhone);
+    const trimmedProvidedName = String(clientName || '').trim();
+
+    const shopClients = clientPhoneKey ? await getShopClients(shopSlug) : [];
+    const matchedClient =
+      clientPhoneKey && Array.isArray(shopClients)
+        ? shopClients.find((c) => normalizePhoneKey(c.phone) === clientPhoneKey)
+        : null;
+
+    if (!clientPhone || (!trimmedProvidedName && !matchedClient)) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: 'validation_error',
+        message: !clientPhone
+          ? 'El teléfono móvil es obligatorio.'
+          : 'Nombre y teléfono son obligatorios en tu primera visita.'
+      }), {
         status: 422,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
       });
@@ -366,7 +460,7 @@ export default async function handler(request, context) {
       policyVersion: String(body.rgpdConsent?.policyVersion || '2026.1')
     };
 
-    const normalizedClientPhone = normalizePhone(clientPhone);
+    const effectiveClientName = trimmedProvidedName || String(matchedClient?.name || 'Cliente habitual').trim();
 
     // MODE 1: APPOINTMENT (Día y Hora)
     if (type === 'appointment') {
@@ -380,21 +474,15 @@ export default async function handler(request, context) {
       }
 
       // Escudo Anti No-Show: si el teléfono tiene bloqueo isWalkInOnly, solo admite turno presencial
-      if (normalizedClientPhone) {
-        const shopClients = await getShopClients(shopSlug);
-        const flaggedClient = shopClients.find(
-          c => normalizePhone(c.phone) === normalizedClientPhone && (c.isWalkInOnly || Number(c.noShowCount || 0) >= 2)
-        );
-        if (flaggedClient) {
-          return new Response(JSON.stringify({
-            success: false,
-            error: 'walkin_only_client',
-            message: 'Por ausencias previas sin aviso, este número solo puede solicitar turno presencial en el local.'
-          }), {
-            status: 403,
-            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
-          });
-        }
+      if (matchedClient && (matchedClient.isWalkInOnly || Number(matchedClient.noShowCount || 0) >= 2)) {
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'walkin_only_client',
+          message: 'Por ausencias previas sin aviso, este número solo puede solicitar turno presencial en el local.'
+        }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
       }
 
       // Schedule & Work Days Validation
@@ -550,9 +638,10 @@ export default async function handler(request, context) {
           id: `apt-${now}-${Math.random().toString(36).slice(2, 7)}`,
           shopSlug,
           type: 'appointment',
-          clientName: String(clientName).trim(),
+          clientName: effectiveClientName,
           clientPhone: normalizedClientPhone,
           rawPhone: clientPhone,
+          ...(matchedClient?.id ? { matchedClientId: matchedClient.id } : {}),
           barberId: resolvedBarberId,
           barberName: resolvedBarberName,
           serviceId: matchedService?.id || serviceId || 'skin-fade',
@@ -574,12 +663,19 @@ export default async function handler(request, context) {
         appointments.push(newAppointment);
         await setShopAppointments(shopSlug, appointments);
 
+        const publicAppointment = {
+          ...newAppointment,
+          clientName: trimmedProvidedName || 'Cliente habitual',
+          matchedClientId: undefined
+        };
+
         return new Response(JSON.stringify({
           success: true,
           bookingId: newAppointment.id,
           status: 'pending',
+          recognizedClient: Boolean(matchedClient),
           holdExpiresAt: newAppointment.holdExpiresAt,
-          appointment: newAppointment,
+          appointment: publicAppointment,
           message: 'Solicitud enviada con éxito. El barbero revisará tu reserva en unos instantes.'
         }), {
           status: 201,
@@ -613,9 +709,10 @@ export default async function handler(request, context) {
           id: `wq-${now}-${Math.random().toString(36).slice(2, 7)}`,
           shopSlug,
           type: 'walkin',
-          name: String(clientName).trim(),
+          name: effectiveClientName,
           phone: normalizedClientPhone,
           rawPhone: clientPhone,
+          ...(matchedClient?.id ? { matchedClientId: matchedClient.id } : {}),
           barber: barberId || (shop.barbers?.length === 1 ? shop.barbers[0].name : 'Cualquiera'),
           service: serviceId || (shop.services?.[0]?.name || 'Skin Fade Express'),
           indicativeStyle: indicativeStyle || '',
@@ -634,6 +731,7 @@ export default async function handler(request, context) {
           success: true,
           bookingId: newQueueItem.id,
           status: 'waiting',
+          recognizedClient: Boolean(matchedClient),
           position,
           waitMinutes,
           message: `¡Te has apuntado a la cola! Eres el número #${position} en turno (~${waitMinutes} min).`

@@ -17,6 +17,7 @@ import {
   SHOP_JOSEH_CONFIG,
   normalizeShopSlug
 } from './shopUtils.js';
+import { dedupeClientsByPhone, upsertClientInList } from './clientDedupe.js';
 
 // Configuration Constants
 export const SYNC_INTERVAL_MS = 60000; // 60s background sync (+ instant sync on focus/mutation)
@@ -166,7 +167,7 @@ export function mergeSyncedClients(remoteClients, localClients, outbox = [], now
     }
   }
 
-  return Array.from(byId.values());
+  return dedupeClientsByPhone(Array.from(byId.values()));
 }
 
 /**
@@ -794,12 +795,8 @@ export async function dispatchBarberAction(
   } else if (action === 'upsert_client') {
     const clientObj = payload?.client || payload;
     if (clientObj && clientObj.id) {
-      const idx = local.clients.findIndex(c => String(c.id) === String(clientObj.id));
-      if (idx !== -1) {
-        local.clients = local.clients.map((c, i) => (i === idx ? { ...c, ...clientObj } : c));
-      } else {
-        local.clients = [clientObj, ...local.clients];
-      }
+      const { list: mergedList } = upsertClientInList(local.clients || [], clientObj);
+      local.clients = mergedList;
       localUpdated = true;
     }
   } else if (action === 'delete_client') {
@@ -870,11 +867,14 @@ export async function dispatchBarberAction(
       if (response.ok) {
         remoteSynced = true;
         serverData = await response.json().catch(() => null);
-        // If server offloaded client Base64 photos into private media blobs, update localStorage immediately
+        // If server offloaded/merged client, reconcile localStorage with canonical record
         if (action === 'upsert_client' && serverData?.client?.id) {
-          local.clients = local.clients.map((c) =>
-            String(c.id) === String(serverData.client.id) ? { ...c, ...serverData.client } : c
+          const sentId = (payload?.client?.id || payload?.id) ? String(payload?.client?.id || payload?.id) : null;
+          const baseClients = (local.clients || []).filter(
+            (c) => !(sentId && sentId !== String(serverData.client.id) && String(c.id) === sentId)
           );
+          const { list: mergedList } = upsertClientInList(baseClients, serverData.client);
+          local.clients = mergedList;
           saveLocalShopState(shopSlug, local, storage);
         }
       } else {

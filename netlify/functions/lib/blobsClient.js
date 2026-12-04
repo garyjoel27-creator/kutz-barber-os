@@ -238,6 +238,198 @@ export function normalizePhone(phone) {
   return digits.length >= 9 ? digits.slice(-9) : digits;
 }
 
+export function normalizePhoneKey(phone) {
+  const norm = normalizePhone(phone);
+  return norm.length >= 9 ? norm : '';
+}
+
+function isGenericClientName(name) {
+  const clean = String(name || '').trim().toLowerCase();
+  return !clean || clean === 'cliente' || clean === 'cliente habitual' || clean === 'cliente en salón' || clean === 'clienta en salón';
+}
+
+function mergeClientTreatmentsList(existingList = [], incomingList = []) {
+  const byKey = new Map();
+  const pushItem = (t, preferIncoming = false) => {
+    if (!t || typeof t !== 'object') return;
+    const key = t.id ? `id:${String(t.id)}` : `sig:${t.date || ''}|${t.name || ''}|${t.formula || ''}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, { ...t });
+    } else {
+      const merged = preferIncoming ? { ...prev, ...t } : { ...t, ...prev };
+      merged.beforePhoto = t.beforePhoto || prev.beforePhoto || '';
+      merged.afterPhoto = t.afterPhoto || prev.afterPhoto || '';
+      merged.photo = t.photo || prev.photo || '';
+      merged.photos = t.photos || prev.photos;
+      byKey.set(key, merged);
+    }
+  };
+  (Array.isArray(existingList) ? existingList : []).forEach((t) => pushItem(t, false));
+  (Array.isArray(incomingList) ? incomingList : []).forEach((t) => pushItem(t, true));
+  return Array.from(byKey.values()).sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+}
+
+function mergeClientBonosList(existingList = [], incomingList = []) {
+  const byKey = new Map();
+  const pushBono = (b) => {
+    if (!b || typeof b !== 'object') return;
+    const key = b.id ? `id:${String(b.id)}` : `title:${String(b.title || b.name || '')}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, { ...b });
+    } else {
+      byKey.set(key, {
+        ...prev,
+        ...b,
+        ...(prev.total !== undefined || b.total !== undefined
+          ? { total: Math.max(Number(prev.total || 0), Number(b.total || 0)) }
+          : {}),
+        ...(prev.used !== undefined || b.used !== undefined
+          ? { used: Math.max(Number(prev.used || 0), Number(b.used || 0)) }
+          : {}),
+        ...(prev.totalSessions !== undefined || b.totalSessions !== undefined
+          ? { totalSessions: Math.max(Number(prev.totalSessions || 0), Number(b.totalSessions || 0)) }
+          : {}),
+        ...(prev.usedSessions !== undefined || b.usedSessions !== undefined
+          ? { usedSessions: Math.max(Number(prev.usedSessions || 0), Number(b.usedSessions || 0)) }
+          : {}),
+      });
+    }
+  };
+  (Array.isArray(existingList) ? existingList : []).forEach(pushBono);
+  (Array.isArray(incomingList) ? incomingList : []).forEach(pushBono);
+  return Array.from(byKey.values());
+}
+
+function mergeClientConsent(existingConsent, incomingConsent) {
+  if (incomingConsent?.revokedAt) return incomingConsent;
+  if (existingConsent?.revokedAt && !incomingConsent?.signedAt) return existingConsent;
+  if (existingConsent?.signed && !incomingConsent?.signed) return existingConsent;
+  return incomingConsent || existingConsent;
+}
+
+export function mergeClientRecords(existing, incoming, { isSameId = false } = {}) {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+
+  const sameId = isSameId || String(existing.id) === String(incoming.id);
+  const now = Date.now();
+
+  if (sameId) {
+    return {
+      ...existing,
+      ...incoming,
+      id: String(existing.id),
+      name: !isGenericClientName(incoming.name) ? incoming.name : (existing.name || incoming.name || ''),
+      phone: incoming.phone || existing.phone || '',
+      avatar: incoming.avatar || existing.avatar || '',
+      photo: incoming.photo || existing.photo || '',
+      treatments: Array.isArray(incoming.treatments) ? incoming.treatments : (existing.treatments || []),
+      bonos: Array.isArray(incoming.bonos) ? incoming.bonos : (existing.bonos || []),
+      consent: mergeClientConsent(existing.consent, incoming.consent),
+      updatedAt: Math.max(Number(existing.updatedAt || 0), Number(incoming.updatedAt || 0), now),
+    };
+  }
+
+  // Phone-collision merge between distinct records: preserve canonical ID & all existing history/bonos
+  const existingLast = String(existing.lastVisit || '').trim();
+  const incomingLast = String(incoming.lastVisit || '').trim();
+  const isWeakLast = (v) => !v || v === 'Alta QR' || v === 'Alta nueva';
+  const mergedLastVisit = !isWeakLast(existingLast)
+    ? existingLast
+    : (!isWeakLast(incomingLast) ? incomingLast : existingLast || incomingLast);
+
+  return {
+    ...incoming,
+    ...existing,
+    id: String(existing.id),
+    name: !isGenericClientName(existing.name) ? existing.name : (incoming.name || existing.name || ''),
+    phone: existing.phone || incoming.phone || '',
+    email: existing.email || incoming.email || '',
+    avatar: existing.avatar || incoming.avatar || '',
+    photo: existing.photo || incoming.photo || '',
+    indicativeStyle: existing.indicativeStyle || incoming.indicativeStyle || '',
+    treatment: existing.treatment || incoming.treatment || '',
+    formula: existing.formula || incoming.formula || '',
+    notes: existing.notes || incoming.notes || '',
+    lastVisit: mergedLastVisit,
+    noShowCount: Math.max(Number(existing.noShowCount || 0), Number(incoming.noShowCount || 0)),
+    completedVisits: Math.max(Number(existing.completedVisits || 0), Number(incoming.completedVisits || 0)),
+    isWalkInOnly: Boolean(existing.isWalkInOnly || incoming.isWalkInOnly),
+    reliabilityScore:
+      existing.reliabilityScore !== undefined
+        ? Number(existing.reliabilityScore)
+        : (incoming.reliabilityScore !== undefined ? Number(incoming.reliabilityScore) : 100),
+    bonos: mergeClientBonosList(existing.bonos, incoming.bonos),
+    treatments: mergeClientTreatmentsList(existing.treatments, incoming.treatments),
+    consent: mergeClientConsent(existing.consent, incoming.consent),
+    updatedAt: Math.max(Number(existing.updatedAt || 0), Number(incoming.updatedAt || 0), now),
+  };
+}
+
+export function dedupeClientsByPhone(list = []) {
+  if (!Array.isArray(list)) return [];
+  const result = [];
+  const idxById = new Map();
+  const idxByPhone = new Map();
+
+  for (const item of list) {
+    if (!item || !item.id) continue;
+    const idStr = String(item.id);
+    const phoneKey = normalizePhoneKey(item.phone);
+
+    let matchIdx = idxById.get(idStr);
+    let matchedSameId = matchIdx !== undefined;
+    if (matchIdx === undefined && phoneKey) {
+      matchIdx = idxByPhone.get(phoneKey);
+      matchedSameId = false;
+    }
+
+    if (matchIdx !== undefined) {
+      const merged = mergeClientRecords(result[matchIdx], item, { isSameId: matchedSameId });
+      result[matchIdx] = merged;
+      idxById.set(String(merged.id), matchIdx);
+      const mergedPhoneKey = normalizePhoneKey(merged.phone);
+      if (mergedPhoneKey) idxByPhone.set(mergedPhoneKey, matchIdx);
+    } else {
+      const nextIdx = result.length;
+      result.push(item);
+      idxById.set(idStr, nextIdx);
+      if (phoneKey) idxByPhone.set(phoneKey, nextIdx);
+    }
+  }
+  return result;
+}
+
+export function upsertClientRecord(list = [], incomingClient) {
+  const cleanList = dedupeClientsByPhone(Array.isArray(list) ? list : []);
+  if (!incomingClient || !incomingClient.id) {
+    return { clients: cleanList, client: incomingClient || null, merged: false };
+  }
+  const incomingId = String(incomingClient.id);
+  const incomingPhoneKey = normalizePhoneKey(incomingClient.phone);
+
+  let idx = cleanList.findIndex((c) => String(c.id) === incomingId);
+  let isSameId = idx !== -1;
+  if (idx === -1 && incomingPhoneKey) {
+    idx = cleanList.findIndex((c) => normalizePhoneKey(c.phone) === incomingPhoneKey);
+    isSameId = false;
+  }
+
+  if (idx !== -1) {
+    const mergedClient = mergeClientRecords(cleanList[idx], incomingClient, { isSameId });
+    const nextList = cleanList.map((c, i) => (i === idx ? mergedClient : c));
+    const finalClients = dedupeClientsByPhone(nextList);
+    const canonical = finalClients.find((c) => String(c.id) === String(mergedClient.id)) || mergedClient;
+    return { clients: finalClients, client: canonical, merged: true };
+  }
+
+  const finalClients = dedupeClientsByPhone([incomingClient, ...cleanList]);
+  const canonical = finalClients.find((c) => String(c.id) === incomingId) || incomingClient;
+  return { clients: finalClients, client: canonical, merged: false };
+}
+
 // Shop Config Accessor with auto-seed fallback
 export async function getShopConfig(shopSlug) {
   const store = getKutzStore();
@@ -380,7 +572,8 @@ export async function getShopClients(shopSlug) {
 
 export async function setShopClients(shopSlug, clients) {
   const store = getKutzStore();
-  await store.setJSON(`shops/${shopSlug}/clients`, clients);
+  const deduped = dedupeClientsByPhone(Array.isArray(clients) ? clients : []);
+  await store.setJSON(`shops/${shopSlug}/clients`, deduped);
   await bumpShopVersion(shopSlug);
 }
 

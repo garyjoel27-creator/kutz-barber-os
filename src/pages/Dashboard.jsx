@@ -1113,14 +1113,14 @@ const Dashboard = () => {
       );
     }
 
-    // Si es un cliente nuevo, crear su tarjeta 3D automáticamente con el mismo ID determinista del servidor (cero duplicados)
-    if (!apt.matchedClient && addClient) {
-      const serverClient = res?.serverData?.matchedClient;
+    // Conectar o crear la tarjeta 3D usando el cliente canónico del servidor (cero duplicados)
+    const serverClient = res?.serverData?.matchedClient;
+    if (serverClient && addClient) {
+      addClient(serverClient, { skipSync: !res?.queued && !res?.offline });
+    } else if (!apt.matchedClient && addClient) {
       addClient(
-        serverClient
-          ? serverClient
-          : {
-              id: `c-qr-${apt.id}`,
+        {
+          id: `c-qr-${apt.id}`,
               name: apt.clientName,
               phone: apt.clientPhone,
               treatment: apt.serviceName || 'Skin Fade',

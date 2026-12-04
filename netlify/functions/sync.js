@@ -16,6 +16,7 @@ import {
   clearRateLimitState,
   appendAuditLog,
   normalizePhone,
+  upsertClientRecord,
   withShopLock,
   getShopVersion,
   verifyMediaToken,
@@ -407,7 +408,9 @@ export default async function handler(request, context) {
 
         // Automated Phone Matching & 3D Recetas Connection
         const normPhone = normalizePhone(target.clientPhone || target.phone);
-        let matchedClient = normPhone ? clients.find(c => normalizePhone(c.phone) === normPhone) : null;
+        let matchedClient =
+          (target.matchedClientId && clients.find(c => String(c.id) === String(target.matchedClientId))) ||
+          (normPhone && normPhone.length >= 9 ? clients.find(c => normalizePhone(c.phone) === normPhone) : null);
 
         if (!matchedClient) {
           // Create fresh 3D client profile automatically with deterministic QR ID
@@ -437,6 +440,9 @@ export default async function handler(request, context) {
           await setShopClients(shopSlug, clients);
         }
 
+        if (!target.clientName && matchedClient?.name) {
+          target.clientName = matchedClient.name;
+        }
         target.matchedClientId = matchedClient.id;
         appointments[targetIndex] = target;
         await setShopAppointments(shopSlug, appointments);
@@ -748,23 +754,21 @@ export default async function handler(request, context) {
           });
         }
         const clientObj = await offloadClientMedia(shopSlug, rawClientObj, shop.pin);
-        const idx = clients.findIndex(c => String(c.id) === String(clientObj.id));
-        if (idx !== -1) {
-          clients[idx] = { ...clients[idx], ...clientObj };
-        } else {
-          clients.unshift(clientObj);
-        }
-        await setShopClients(shopSlug, clients);
+        const upserted = upsertClientRecord(clients, clientObj);
+        const savedClient = upserted.client || clientObj;
+        await setShopClients(shopSlug, upserted.clients);
         await maybeCreateDailySnapshot(shopSlug).catch(() => {});
         await appendAuditLog(shopSlug, 'upsert_client', {
-          clientId: String(clientObj.id),
-          consentSigned: Boolean(clientObj.consent?.signed),
-          revokedAt: clientObj.consent?.revokedAt || null
+          clientId: String(savedClient.id),
+          consentSigned: Boolean(savedClient.consent?.signed),
+          revokedAt: savedClient.consent?.revokedAt || null,
+          mergedByPhone: Boolean(upserted.merged && String(savedClient.id) !== String(clientObj.id))
         });
         return new Response(JSON.stringify({
           success: true,
           action: 'upsert_client',
-          client: clientObj
+          client: savedClient,
+          merged: Boolean(upserted.merged)
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }

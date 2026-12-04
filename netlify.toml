@@ -16,6 +16,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/shops/:shopSlug/client-status"
+  to = "/.netlify/functions/booking?shopSlug=:shopSlug&action=client-status"
+  status = 200
+
+[[redirects]]
   from = "/api/shops/:shopSlug/booking"
   to = "/.netlify/functions/booking?shopSlug=:shopSlug&action=booking"
   status = 200

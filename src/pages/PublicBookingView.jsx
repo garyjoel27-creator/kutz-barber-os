@@ -29,11 +29,13 @@ import {
   buildCustomerPortalUrl,
   buildEmergencyPhoneLink,
   buildWhatsAppUrl,
+  checkPublicClientPhoneStatus,
   clearPublicClientProfile,
   downloadAppointmentIcs,
   downloadSalonVCard,
   loadSavedPublicClientProfile,
   normalizeBarberThemeId,
+  normalizePhoneDigits,
   normalizeShopSlug,
   savePublicClientProfile,
   getShopLocalDateTime,
@@ -271,6 +273,14 @@ export default function PublicBookingView() {
   const [savedProfile, setSavedProfile] = useState(() => loadSavedPublicClientProfile(activeShopSlug));
   const [clientName, setClientName] = useState(() => savedProfile?.clientName || '');
   const [clientPhone, setClientPhone] = useState(() => savedProfile?.clientPhone || '');
+  const [rememberProfile, setRememberProfile] = useState(true);
+  const [phoneStatus, setPhoneStatus] = useState({
+    checkedPhone: '',
+    recognized: false,
+    hasActiveBono: false,
+    isWalkInOnly: false,
+    checking: false,
+  });
   const [notes, setNotes] = useState('');
   // RGPD 1st-Layer Consent — BOTH UNCHECKED BY DEFAULT
   const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
@@ -334,9 +344,33 @@ export default function PublicBookingView() {
   useEffect(() => {
     const profile = loadSavedPublicClientProfile(activeShopSlug);
     setSavedProfile(profile);
-    if (profile?.clientName) setClientName(profile.clientName);
-    if (profile?.clientPhone) setClientPhone(profile.clientPhone);
+    if (profile?.clientName) setClientName((prev) => prev || profile.clientName);
+    if (profile?.clientPhone) setClientPhone((prev) => prev || profile.clientPhone);
   }, [activeShopSlug]);
+
+  useEffect(() => {
+    const norm = normalizePhoneDigits(clientPhone);
+    if (!norm || !activeShopSlug) {
+      setPhoneStatus((prev) =>
+        prev.recognized || prev.checkedPhone || prev.checking
+          ? { checkedPhone: '', recognized: false, hasActiveBono: false, isWalkInOnly: false, checking: false }
+          : prev
+      );
+      return;
+    }
+    let cancelled = false;
+    setPhoneStatus((prev) => ({ ...prev, checking: true }));
+    const timer = setTimeout(() => {
+      checkPublicClientPhoneStatus(activeShopSlug, clientPhone).then((status) => {
+        if (cancelled) return;
+        setPhoneStatus({ ...status, checking: false });
+      });
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeShopSlug, clientPhone]);
 
   useEffect(() => {
     const remoteTheme = publicShop?.themeId || activeShop?.themeId;
@@ -360,6 +394,13 @@ export default function PublicBookingView() {
     setSavedProfile(null);
     setClientName('');
     setClientPhone('');
+    setPhoneStatus({
+      checkedPhone: '',
+      recognized: false,
+      hasActiveBono: false,
+      isWalkInOnly: false,
+      checking: false,
+    });
   };
 
   const handleCopyPortalLink = async () => {
@@ -601,8 +642,12 @@ export default function PublicBookingView() {
       return;
     }
 
-    if (!clientName.trim() || !clientPhone.trim()) {
-      setFormError('Por favor, escribe tu nombre y tu móvil de contacto.');
+    if (!clientPhone.trim() || (!clientName.trim() && !phoneStatus.recognized)) {
+      setFormError(
+        !clientPhone.trim()
+          ? 'Por favor, escribe tu móvil WhatsApp.'
+          : 'Por favor, escribe tu nombre y tu móvil de contacto.'
+      );
       return;
     }
 
@@ -633,11 +678,14 @@ export default function PublicBookingView() {
     const effectiveBarberName =
       barbers.length === 1 ? barbers[0].name : selectedBarber.name;
 
+    const cleanAptName = clientName.trim();
+    const displayAptName = cleanAptName || savedProfile?.clientName || 'Cliente habitual';
+
     const newAppointment = {
       id: `apt-${now}-${Math.random().toString(36).slice(2, 6)}`,
       shopSlug: activeShopSlug,
       type: 'appointment',
-      clientName: clientName.trim(),
+      clientName: displayAptName,
       clientPhone: clientPhone.trim(),
       barberId: effectiveBarberId,
       barberName: effectiveBarberName,
@@ -668,7 +716,10 @@ export default function PublicBookingView() {
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newAppointment),
+            body: JSON.stringify({
+              ...newAppointment,
+              clientName: cleanAptName,
+            }),
           }
         ).catch(() => null);
 
@@ -689,13 +740,18 @@ export default function PublicBookingView() {
       }
 
       const nextSaved = {
-        clientName: newAppointment.clientName,
-        clientPhone: newAppointment.clientPhone,
+        clientName: clientName.trim() || savedProfile?.clientName || '',
+        clientPhone: clientPhone.trim(),
         lastServiceId: selectedService.id,
         lastServiceName: selectedService.name,
       };
-      savePublicClientProfile(activeShopSlug, nextSaved);
-      setSavedProfile(nextSaved);
+      if (rememberProfile) {
+        savePublicClientProfile(activeShopSlug, nextSaved);
+        setSavedProfile(nextSaved);
+      } else {
+        clearPublicClientProfile(activeShopSlug);
+        setSavedProfile(null);
+      }
 
       setSessionBookings((prev) => [...prev, newAppointment]);
       setConfirmationTicket({
@@ -726,8 +782,12 @@ export default function PublicBookingView() {
       return;
     }
 
-    if (!clientName.trim() || !clientPhone.trim()) {
-      setFormError('Escribe tu nombre y tu móvil para avisarte cuando te toque.');
+    if (!clientPhone.trim() || (!clientName.trim() && !phoneStatus.recognized)) {
+      setFormError(
+        !clientPhone.trim()
+          ? 'Escribe tu móvil para avisarte cuando te toque.'
+          : 'Escribe tu nombre y tu móvil para avisarte cuando te toque.'
+      );
       return;
     }
 
@@ -756,11 +816,14 @@ export default function PublicBookingView() {
         ? 'Cualquiera'
         : selectedBarber.name;
 
+    const cleanNameValue = clientName.trim();
+    const displayNameValue = cleanNameValue || savedProfile?.clientName || 'Cliente habitual';
+
     const newWalkIn = {
       id: `wq-${now}`,
       shopSlug: activeShopSlug,
       type: 'walkin',
-      name: clientName.trim(),
+      name: displayNameValue,
       phone: clientPhone.trim(),
       service: `${selectedService.name} (${selectedService.priceLabel || `${selectedService.price}€`})`,
       barber: targetBarberName,
@@ -780,7 +843,7 @@ export default function PublicBookingView() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               type: 'walkin',
-              clientName: newWalkIn.name,
+              clientName: cleanNameValue,
               clientPhone: newWalkIn.phone,
               barberId: newWalkIn.barber,
               serviceId: newWalkIn.service,
@@ -815,13 +878,18 @@ export default function PublicBookingView() {
       }
 
       const nextSavedWalkIn = {
-        clientName: newWalkIn.name,
+        clientName: cleanNameValue || savedProfile?.clientName || '',
         clientPhone: newWalkIn.phone,
         lastServiceId: selectedService.id,
         lastServiceName: selectedService.name,
       };
-      savePublicClientProfile(activeShopSlug, nextSavedWalkIn);
-      setSavedProfile(nextSavedWalkIn);
+      if (rememberProfile) {
+        savePublicClientProfile(activeShopSlug, nextSavedWalkIn);
+        setSavedProfile(nextSavedWalkIn);
+      } else {
+        clearPublicClientProfile(activeShopSlug);
+        setSavedProfile(null);
+      }
 
       setPublicQueueCount(nextPosition);
       setConfirmationTicket({
@@ -837,6 +905,103 @@ export default function PublicBookingView() {
       setSubmitting(false);
     }
   };
+
+  const renderClientIdentityFields = ({ isWalkIn = false } = {}) => (
+    <div className="space-y-2.5">
+      <div className="relative">
+        <label className="text-[11px] font-bold text-[#9CA3AF] block mb-1">
+          Tu móvil WhatsApp * <span className="text-[#34D399] font-normal">(si ya viniste antes, te reconocemos)</span>
+        </label>
+        <input
+          type="tel"
+          autoComplete="tel"
+          required
+          data-testid="public-phone-input"
+          placeholder={
+            isWalkIn
+              ? 'Tu móvil WhatsApp (ej. 622 456 789)'
+              : 'Tu móvil WhatsApp (ej. 622 456 789)'
+          }
+          value={clientPhone}
+          onChange={(e) => setClientPhone(e.target.value)}
+          className="w-full px-3.5 py-3 min-h-[46px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
+        />
+        {phoneStatus.checking && (
+          <span className="text-[11px] text-[#9CA3AF] block mt-1.5 px-1">
+            Comprobando si ya tienes ficha en el centro...
+          </span>
+        )}
+        {!phoneStatus.checking && phoneStatus.recognized && (
+          <div
+            data-testid="phone-recognized-badge"
+            className="mt-2 p-2.5 rounded-xl bg-[#10B981]/15 border border-[#10B981]/50 text-xs text-[#6EE7B7] font-semibold space-y-1 text-left"
+          >
+            <p className="flex items-center gap-1.5">
+              <CheckCircle2 size={14} className="text-[#34D399] shrink-0" />
+              <span>Número reconocido · Tu cita irá directa a tu ficha habitual (sin duplicados).</span>
+            </p>
+            {phoneStatus.hasActiveBono && (
+              <p className="text-[11px] text-[#FCD34D]">
+                🎟️ Tienes un Bono VIP activo vinculado a este teléfono.
+              </p>
+            )}
+            {!isWalkIn && phoneStatus.isWalkInOnly && (
+              <p className="text-[11px] text-[#FCA5A5]">
+                ⚠️ Este número solo admite turno presencial (Cola en Vivo) en el local.
+              </p>
+            )}
+          </div>
+        )}
+        {!phoneStatus.checking && !phoneStatus.recognized && (
+          <span className="text-[11px] text-[#34D399] block mt-1 px-1">
+            ✨ Si ya eres cliente, el barbero recibirá tu receta de corte automáticamente.
+          </span>
+        )}
+      </div>
+
+      <div>
+        <label className="text-[11px] font-bold text-[#9CA3AF] block mb-1">
+          {phoneStatus.recognized
+            ? 'Tu nombre (opcional · ya estás matriculado en este salón)'
+            : 'Tu nombre y apellido *'}
+        </label>
+        <input
+          type="text"
+          autoComplete="name"
+          required={!phoneStatus.recognized}
+          data-testid="public-name-input"
+          placeholder={
+            phoneStatus.recognized
+              ? 'Opcional · ya tenemos tu ficha en el sistema'
+              : isWalkIn
+              ? 'Tu nombre (aparecerá en la Pantalla TV)'
+              : 'Tu nombre y apellido (ej. Carlos Pérez)'
+          }
+          value={clientName}
+          onChange={(e) => setClientName(e.target.value)}
+          className="w-full px-3.5 py-3 min-h-[46px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
+        />
+      </div>
+
+      <label className="flex items-center gap-2.5 pt-1 text-xs text-[#D1D5DB] cursor-pointer select-none">
+        <input
+          type="checkbox"
+          data-testid="remember-profile-checkbox"
+          checked={rememberProfile}
+          onChange={(e) => {
+            const checked = e.target.checked;
+            setRememberProfile(checked);
+            if (!checked) {
+              clearPublicClientProfile(activeShopSlug);
+              setSavedProfile(null);
+            }
+          }}
+          className="w-4 h-4 accent-[#10B981] rounded cursor-pointer shrink-0"
+        />
+        <span>Recordar mi número y nombre en este móvil para la próxima vez</span>
+      </label>
+    </div>
+  );
 
   const renderRgpdSection = () => (
     <div
@@ -1241,17 +1406,17 @@ export default function PublicBookingView() {
             </div>
           ) : (
             <>
-              {savedProfile?.clientName && (
+              {(savedProfile?.clientName || savedProfile?.clientPhone) && (
                 <div
                   data-testid="returning-client-banner"
                   className="mt-4 p-3.5 rounded-xl bg-[#10B981]/12 border border-[#10B981]/40 flex flex-wrap items-center justify-between gap-2 text-left"
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-white">
-                      ✨ ¡Hola de nuevo, {savedProfile.clientName.split(' ')[0]}!
+                      ✨ ¡Hola de nuevo{savedProfile.clientName ? `, ${savedProfile.clientName.split(' ')[0]}` : ''}!
                     </p>
                     <p className="text-[11px] text-[#D1D5DB]">
-                      Tus datos están listos para reservar en 5 segundos.
+                      Tus datos ({savedProfile.clientPhone || savedProfile.clientName}) están listos para reservar en 5 segundos.
                     </p>
                   </div>
                   <button
@@ -1785,30 +1950,7 @@ export default function PublicBookingView() {
                       <span>4. Tus Datos (Conecta con tu Ficha)</span>
                     </h3>
 
-                    <div className="space-y-2.5">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Tu nombre y apellido (ej. Carlos Pérez)"
-                        value={clientName}
-                        onChange={(e) => setClientName(e.target.value)}
-                        className="w-full px-3.5 py-3 min-h-[46px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
-                      />
-
-                      <div className="relative">
-                        <input
-                          type="tel"
-                          required
-                          placeholder="Tu móvil WhatsApp (ej. 622 456 789)"
-                          value={clientPhone}
-                          onChange={(e) => setClientPhone(e.target.value)}
-                          className="w-full px-3.5 py-3 min-h-[46px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
-                        />
-                        <span className="text-[11px] text-[#34D399] block mt-1 px-1">
-                          ✨ Si ya eres cliente, el barbero recibirá tu receta de corte automáticamente.
-                        </span>
-                      </div>
-                    </div>
+                    {renderClientIdentityFields({ isWalkIn: false })}
 
                     {/* Estilo orientativo */}
                     <div className="pt-1">
@@ -1900,23 +2042,7 @@ export default function PublicBookingView() {
                       <span>Apúntate a la Cola desde tu Móvil</span>
                     </h3>
 
-                    <input
-                      type="text"
-                      required
-                      placeholder="Tu nombre (aparecerá en la Pantalla TV)"
-                      value={clientName}
-                      onChange={(e) => setClientName(e.target.value)}
-                      className="w-full px-3.5 py-3 min-h-[46px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
-                    />
-
-                    <input
-                      type="tel"
-                      required
-                      placeholder="Tu móvil WhatsApp (para avisarte tu turno)"
-                      value={clientPhone}
-                      onChange={(e) => setClientPhone(e.target.value)}
-                      className="w-full px-3.5 py-3 min-h-[46px] rounded-xl bg-[#0A0C0F] border border-[#252A36] text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#10B981]"
-                    />
+                    {renderClientIdentityFields({ isWalkIn: true })}
 
                     <div>
                       <span className="text-xs font-bold text-[#9CA3AF] block mb-1.5">

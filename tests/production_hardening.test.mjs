@@ -5,8 +5,10 @@ import { expect } from './helpers/testHarness.mjs';
 import adminHandler from '../netlify/functions/admin.js';
 import syncHandler from '../netlify/functions/sync.js';
 import bookingHandler from '../netlify/functions/booking.js';
-import { resetMemoryStore, getShopConfig } from '../netlify/functions/lib/blobsClient.js';
-import { SYNC_INTERVAL_MS } from '../src/lib/syncService.js';
+import { resetMemoryStore, getShopConfig, setShopClients, getShopClients } from '../netlify/functions/lib/blobsClient.js';
+import { SYNC_INTERVAL_MS, mergeSyncedClients } from '../src/lib/syncService.js';
+import { dedupeClientsByPhone, upsertClientInList } from '../src/lib/clientDedupe.js';
+import { checkPublicClientPhoneStatus } from '../src/lib/shopUtils.js';
 import {
   MARKETING_TEMPLATES,
   getCanvasDimensions,
@@ -463,6 +465,194 @@ export function registerProductionHardeningTests(runner) {
       );
       const imgGone = await syncHandler(new Request(`http://localhost${savedPromo.imageUrl}`), {});
       expect(imgGone.status).toBe(404);
+    });
+
+    runner.it('H9: Deduplicates clients by normalized 9-digit phone across upsert_client, merge, and repeated approves', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+      await getShopConfig(slug);
+      await setShopClients(slug, [
+        {
+          id: 'c-orig-1',
+          name: 'Carlos Matriculado',
+          phone: '+34 611 222 333',
+          treatment: 'Skin Fade',
+          bonos: [{ id: 'bono-1', name: 'Bono 5 Cortes', totalSessions: 5, usedSessions: 2 }],
+          treatments: [{ id: 'tr-1', name: 'Skin Fade', timestamp: 1700000000000, formula: '#000' }],
+        },
+      ]);
+
+      // Upsert with different ID + same 9 digits must merge into canonical card c-orig-1
+      const upsertRes = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'upsert_client',
+            payload: {
+              client: {
+                id: 'c-temp-dup',
+                name: 'Carlos',
+                phone: '611-222-333',
+                treatments: [{ id: 'tr-2', name: 'Barba', timestamp: 1700001000000, formula: 'Navaja' }],
+              },
+            },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(upsertRes.status).toBe(200);
+      const upsertData = await upsertRes.json();
+      expect(upsertData.merged).toBe(true);
+      expect(upsertData.client.id).toBe('c-orig-1');
+      expect(upsertData.client.bonos.length).toBe(1);
+      expect(upsertData.client.treatments.length).toBe(2);
+
+      const stored = await getShopClients(slug);
+      expect(stored.length).toBe(1);
+
+      // Frontend helpers must collapse existing or race-condition duplicates
+      const frontCollapsed = dedupeClientsByPhone([
+        { id: 'c-orig-1', name: 'Carlos Matriculado', phone: '611 222 333', treatments: [{ id: 't1', timestamp: 1 }] },
+        { id: 'c-qr-999', name: 'Carlos', phone: '+34611222333', treatments: [{ id: 't2', timestamp: 2 }] },
+      ]);
+      expect(frontCollapsed.length).toBe(1);
+      expect(frontCollapsed[0].id).toBe('c-orig-1');
+      expect(frontCollapsed[0].treatments.length).toBe(2);
+
+      const mergedClientList = mergeSyncedClients(frontCollapsed, [
+        { id: 'c-local-dup', name: 'Carlos', phone: '611222333', updatedAt: Date.now() },
+      ]);
+      expect(mergedClientList.length).toBe(1);
+
+      const { list: afterUpsert } = upsertClientInList(frontCollapsed, { id: 'c-new-id', name: 'Carlos', phone: '611 222 333' });
+      expect(afterUpsert.length).toBe(1);
+
+      // Multiple public bookings + approves link directly to c-orig-1 without creating duplicate cards
+      const book1 = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'appointment',
+            clientName: 'Carlos Matriculado',
+            clientPhone: '611 222 333',
+            date: '2026-12-21',
+            timeSlot: '10:00',
+            rgpdConsent: { acceptedPrivacy: true },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(book1.status).toBe(201);
+      const book1Data = await book1.json();
+
+      const approve1 = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'approve', payload: { appointmentId: book1Data.bookingId } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(approve1.status).toBe(200);
+      const approve1Data = await approve1.json();
+      expect(approve1Data.matchedClient.id).toBe('c-orig-1');
+      expect((await getShopClients(slug)).length).toBe(1);
+    });
+
+    runner.it('H10: RGPD-safe /client-status recognizes phone without leaking PII and allows phone-only returning booking', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+      await getShopConfig(slug);
+      await setShopClients(slug, [
+        {
+          id: 'c-mat-1',
+          name: 'Sergio Privado VIP',
+          phone: '644 555 666',
+          bonos: [{ id: 'b-1', name: 'Bono 4 Cortes', totalSessions: 4, usedSessions: 1 }],
+        },
+      ]);
+
+      const checkKnown = await checkPublicClientPhoneStatus(
+        slug,
+        '+34 644-555-666',
+        (url, init) => bookingHandler(new Request(`http://localhost${url}`, init), { params: { shopSlug: slug } })
+      );
+      expect(checkKnown.recognized).toBe(true);
+      expect(checkKnown.hasActiveBono).toBe(true);
+
+      // Raw HTTP check verifies ZERO PII leaves endpoint
+      const rawRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/client-status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: '644555666' }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      const rawText = await rawRes.text();
+      expect(rawText.includes('Sergio')).toBe(false);
+      expect(rawText.includes('c-mat-1')).toBe(false);
+      expect(rawText.includes('644')).toBe(false);
+
+      const checkUnknown = await checkPublicClientPhoneStatus(
+        slug,
+        '699 111 222',
+        (url, init) => bookingHandler(new Request(`http://localhost${url}`, init), { params: { shopSlug: slug } })
+      );
+      expect(checkUnknown.recognized).toBe(false);
+
+      // Returning phone-only booking (blank clientName) succeeds and masks PII in public response
+      const fastBook = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'appointment',
+            clientName: '',
+            clientPhone: '644555666',
+            date: '2026-12-21',
+            timeSlot: '11:00',
+            rgpdConsent: { acceptedPrivacy: true },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(fastBook.status).toBe(201);
+      const fastText = await fastBook.text();
+      expect(fastText.includes('Sergio Privado VIP')).toBe(false);
+      expect(fastText.includes('c-mat-1')).toBe(false);
+
+      // Unknown phone with blank name must still fail 422
+      const badBook = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'appointment',
+            clientName: '',
+            clientPhone: '699111222',
+            date: '2026-12-21',
+            timeSlot: '12:00',
+            rgpdConsent: { acceptedPrivacy: true },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(badBook.status).toBe(422);
+
+      // Barber sync sees real matched name and linked matchedClientId
+      const syncGet = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          headers: { 'x-shop-pin': '2023' },
+        }),
+        { params: { shopSlug: slug } }
+      );
+      const syncData = await syncGet.json();
+      expect(syncData.appointments.length).toBe(1);
+      expect(syncData.appointments[0].clientName).toBe('Sergio Privado VIP');
+      expect(syncData.appointments[0].matchedClientId).toBe('c-mat-1');
     });
   });
 }

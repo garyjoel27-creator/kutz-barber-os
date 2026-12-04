@@ -415,13 +415,16 @@ export function savePublicClientProfile(slug, profile, storage = null) {
   const s = storage || (typeof window !== 'undefined' ? window.localStorage : null);
   if (!s || !profile) return;
   try {
+    const existing = loadSavedPublicClientProfile(slug, s);
+    const nextName = String(profile.clientName || existing?.clientName || '').trim();
+    const nextPhone = String(profile.clientPhone || existing?.clientPhone || '').trim();
     s.setItem(
       getPublicClientProfileKey(slug),
       JSON.stringify({
-        clientName: String(profile.clientName || '').trim(),
-        clientPhone: String(profile.clientPhone || '').trim(),
-        lastServiceId: profile.lastServiceId || '',
-        lastServiceName: profile.lastServiceName || '',
+        clientName: nextName,
+        clientPhone: nextPhone,
+        lastServiceId: profile.lastServiceId || existing?.lastServiceId || '',
+        lastServiceName: profile.lastServiceName || existing?.lastServiceName || '',
         savedAt: new Date().toISOString(),
       })
     );
@@ -483,6 +486,42 @@ export function downloadSalonVCard(params = {}, filename = 'contacto-barberia.vc
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return true;
+}
+
+export function normalizePhoneDigits(phone) {
+  if (!phone) return '';
+  const digits = String(phone).replace(/\D/g, '');
+  return digits.length >= 9 ? digits.slice(-9) : '';
+}
+
+export async function checkPublicClientPhoneStatus(slug, phone, customFetch = null) {
+  const norm = normalizePhoneDigits(phone);
+  if (!slug || !norm) {
+    return { recognized: false, hasActiveBono: false, isWalkInOnly: false, checkedPhone: '' };
+  }
+  const fetcher = customFetch || (typeof fetch !== 'undefined' ? fetch : null);
+  if (!fetcher) {
+    return { recognized: false, hasActiveBono: false, isWalkInOnly: false, checkedPhone: norm };
+  }
+  try {
+    const res = await fetcher(`/api/shops/${encodeURIComponent(slug)}/client-status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: String(phone || '') }),
+    });
+    if (!res.ok) {
+      return { recognized: false, hasActiveBono: false, isWalkInOnly: false, checkedPhone: norm };
+    }
+    const data = await res.json().catch(() => null);
+    return {
+      recognized: Boolean(data?.recognized),
+      hasActiveBono: Boolean(data?.hasActiveBono),
+      isWalkInOnly: Boolean(data?.isWalkInOnly),
+      checkedPhone: norm,
+    };
+  } catch {
+    return { recognized: false, hasActiveBono: false, isWalkInOnly: false, checkedPhone: norm };
+  }
 }
 
 export function buildWhatsAppAutoReplyTemplate(shopName = 'nuestra barbería', portalUrl = '') {

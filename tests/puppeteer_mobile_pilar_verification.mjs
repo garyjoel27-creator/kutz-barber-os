@@ -721,6 +721,94 @@ async function runVerification() {
     await josePage.click('[data-testid="public-promo-book-btn"]');
     await josePage.waitForSelector('[data-testid="selected-promo-banner"]');
 
+    // Verify phone recognition + remembered number + zero duplicate cards E2E on /r/joseh-barber
+    const recognizedSetup = await josePage.evaluate(async () => {
+      localStorage.removeItem('kutz_public_client_profile_joseh-barber');
+      const r = await fetch('/api/shops/joseh-barber/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+        body: JSON.stringify({
+          action: 'upsert_client',
+          payload: {
+            client: {
+              id: 'c-e2e-mat-1',
+              name: 'Adrián E2E Matriculado',
+              phone: '677 888 999',
+              treatment: 'Skin Fade',
+            },
+          },
+        }),
+      });
+      return r.ok;
+    });
+    assert.strictEqual(recognizedSetup, true, 'Must register Adrián E2E client on server');
+
+    await josePage.goto(`${baseUrl}/r/joseh-barber`, { waitUntil: 'networkidle0' });
+    await josePage.click('[data-testid="booking-next-step"]');
+    await new Promise((r) => setTimeout(r, 150));
+    await josePage.click('[data-testid="booking-step-3"]');
+    await josePage.waitForSelector('[data-testid="public-phone-input"]');
+    await josePage.type('[data-testid="public-phone-input"]', '677888999');
+    await josePage.waitForSelector('[data-testid="phone-recognized-badge"]', { timeout: 4000 });
+    const badgeOk = await josePage.evaluate(() => ({
+      text: document.querySelector('[data-testid="phone-recognized-badge"]')?.textContent || '',
+      rememberChecked: Boolean(document.querySelector('[data-testid="remember-profile-checkbox"]')?.checked),
+      nameVal: document.querySelector('[data-testid="public-name-input"]')?.value || '',
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+    assert.strictEqual(badgeOk.text.includes('Número reconocido'), true, 'Must display recognized phone badge');
+    assert.strictEqual(badgeOk.rememberChecked, true, 'Remember-me checkbox must default to checked');
+    assert.strictEqual(badgeOk.overflow, false, 'Recognized phone badge must not cause horizontal overflow');
+
+    // Book without typing name (recognized phone fast-track), then approve & check zero duplicates
+    await josePage.evaluate(() => {
+      const box = document.querySelector('[data-testid="rgpd-booking-section"] input[type="checkbox"]');
+      if (box && !box.checked) box.click();
+    });
+    await josePage.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button[type="submit"]')).find((b) =>
+        b.textContent.includes('Confirmar')
+      );
+      btn?.click();
+    });
+    await josePage.waitForSelector('button', { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 350));
+    const afterBookState = await josePage.evaluate(() => {
+      const againBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Hacer otra reserva')
+      );
+      againBtn?.click();
+      return Boolean(againBtn);
+    });
+    assert.strictEqual(afterBookState, true, 'Fast-track booking with recognized phone only must confirm cleanly');
+    await new Promise((r) => setTimeout(r, 200));
+    await josePage.waitForSelector('[data-testid="returning-client-banner"]');
+    const recalledBanner = await josePage.evaluate(() => ({
+      banner: document.querySelector('[data-testid="returning-client-banner"]')?.textContent || '',
+    }));
+    assert.strictEqual(recalledBanner.banner.includes('677888999'), true, 'Returning banner must recall phone');
+
+    const syncCheckCount = await josePage.evaluate(async () => {
+      const s = await (await fetch('/api/shops/joseh-barber/sync', { headers: { 'x-shop-pin': '2023' } })).json();
+      const matches = (s.clients || []).filter((c) => (c.phone || '').replace(/\D/g, '').endsWith('677888999'));
+      const apt = (s.appointments || []).find((a) => (a.clientPhone || '').endsWith('677888999'));
+      if (apt) {
+        await fetch('/api/shops/joseh-barber/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'approve', payload: { appointmentId: apt.id } }),
+        });
+      }
+      const sAfter = await (await fetch('/api/shops/joseh-barber/sync', { headers: { 'x-shop-pin': '2023' } })).json();
+      const matchesAfter = (sAfter.clients || []).filter((c) =>
+        (c.phone || '').replace(/\D/g, '').endsWith('677888999')
+      );
+      return { before: matches.length, after: matchesAfter.length, linkedName: apt?.clientName || '' };
+    });
+    assert.strictEqual(syncCheckCount.before, 1, 'Expected 1 client card before approve');
+    assert.strictEqual(syncCheckCount.after, 1, 'Expected ZERO duplicate client cards after approve');
+    assert.strictEqual(syncCheckCount.linkedName, 'Adrián E2E Matriculado', 'Booking must link real client name internally');
+
     // Verify /entrar clean tenant login page on mobile 390x844
     await josePage.goto(`${baseUrl}/entrar`, { waitUntil: 'networkidle0' });
     const entrarCheck = await josePage.evaluate(() => ({
