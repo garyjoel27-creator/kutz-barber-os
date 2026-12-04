@@ -6,7 +6,7 @@ import adminHandler from '../netlify/functions/admin.js';
 import syncHandler from '../netlify/functions/sync.js';
 import bookingHandler from '../netlify/functions/booking.js';
 import { resetMemoryStore, getShopConfig, setShopClients, getShopClients } from '../netlify/functions/lib/blobsClient.js';
-import { SYNC_INTERVAL_MS, mergeSyncedClients } from '../src/lib/syncService.js';
+import { SYNC_INTERVAL_MS, mergeSyncedClients, dispatchBarberAction, loadLocalShopState } from '../src/lib/syncService.js';
 import { dedupeClientsByPhone, upsertClientInList } from '../src/lib/clientDedupe.js';
 import { checkPublicClientPhoneStatus, buildAppointmentWhatsAppConfirmationUrl } from '../src/lib/shopUtils.js';
 import {
@@ -743,6 +743,50 @@ export function registerProductionHardeningTests(runner) {
         )
       ).json();
       expect(pubAfterFinish.availability.find((s) => s.time === '10:30')?.available).toBe(true);
+    });
+
+    runner.it('H13: dispatchBarberAction update_shop_schedule persists marketingPromos locally & returns signed config for public-state', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+      await getShopConfig(slug);
+      const memStorage = (() => {
+        const m = new Map();
+        return {
+          getItem: (k) => (m.has(k) ? m.get(k) : null),
+          setItem: (k, v) => m.set(k, String(v)),
+          removeItem: (k) => m.delete(k),
+        };
+      })();
+
+      const promo = {
+        id: 'promo-sync-1',
+        title: 'Bono Black + Barba',
+        price: '39€',
+        detail: 'Válido este mes',
+        cta: 'Reservar',
+        imageUrl: `data:image/png;base64,${SAMPLE_PNG_BASE64}`,
+        active: true,
+      };
+      const res = await dispatchBarberAction(
+        slug,
+        'update_shop_schedule',
+        { marketingPromos: [promo] },
+        '2023',
+        (url, init) => syncHandler(new Request(`http://localhost${url}`, init), { params: { shopSlug: slug } }),
+        memStorage
+      );
+      expect(res.remoteSynced).toBe(true);
+      expect(res.serverData?.config?.marketingPromos?.length).toBe(1);
+      expect(res.serverData.config.marketingPromos[0].imageUrl.includes('/api/shops/joseh-barber/media/')).toBe(true);
+      expect(loadLocalShopState(slug, memStorage)?.config?.marketingPromos?.length).toBe(1);
+
+      const pubRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/public-state`),
+        { params: { shopSlug: slug } }
+      );
+      const pubJson = await pubRes.json();
+      expect(pubJson.shop.marketingPromos.length).toBe(1);
+      expect(pubJson.shop.marketingPromos[0].title).toBe('Bono Black + Barba');
     });
   });
 }

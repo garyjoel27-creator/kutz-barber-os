@@ -191,7 +191,7 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
     const fetchFn = customFetch || (typeof fetch !== 'undefined' ? fetch : null);
     if (!activeShopSlug || !fetchFn) return;
     let cancelled = false;
-    fetchFn(`/api/shops/${encodeURIComponent(activeShopSlug)}/public-state`)
+    fetchFn(`/api/shops/${encodeURIComponent(activeShopSlug)}/public-state`, { cache: 'no-store' })
       .then(async (res) => {
         const data = await res.json().catch(() => null);
         return { ok: res.ok, status: res.status, data };
@@ -671,10 +671,11 @@ export function ShopProvider({ children, initialSlug = null, customStorage = nul
           customFetch,
           storage
         );
-        if (res?.config && Array.isArray(res.config.marketingPromos)) {
+        const serverCfg = res?.serverData?.config || res?.config;
+        if (serverCfg && Array.isArray(serverCfg.marketingPromos)) {
           setActiveShop((prev) => {
             if (!prev) return prev;
-            const synced = { ...prev, marketingPromos: res.config.marketingPromos };
+            const synced = { ...prev, marketingPromos: serverCfg.marketingPromos };
             try {
               storage.setItem(`kutz_${activeShopSlug}_config`, JSON.stringify(synced));
             } catch {

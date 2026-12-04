@@ -304,9 +304,15 @@ export default function PublicBookingView() {
       }
     };
     window.addEventListener('focus', bump);
-    const timer = setInterval(bump, 60000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', bump);
+    }
+    const timer = setInterval(bump, 30000);
     return () => {
       window.removeEventListener('focus', bump);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', bump);
+      }
       clearInterval(timer);
     };
   }, []);
@@ -474,7 +480,8 @@ export default function PublicBookingView() {
           activeShopSlug
         )}/public-state?date=${encodeURIComponent(
           selectedDate
-        )}&durationMinutes=${encodeURIComponent(dur)}`
+        )}&durationMinutes=${encodeURIComponent(dur)}`,
+        { cache: 'no-store' }
       )
         .then(async (res) => {
           const data = await res.json().catch(() => null);

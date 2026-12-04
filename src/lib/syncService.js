@@ -837,6 +837,7 @@ export async function dispatchBarberAction(
         : {}),
       ...(Array.isArray(payload?.services) ? { services: payload.services } : {}),
       ...(Array.isArray(payload?.barbers) && payload.barbers.length > 0 ? { barbers: payload.barbers } : {}),
+      ...(Array.isArray(payload?.marketingPromos) ? { marketingPromos: payload.marketingPromos } : {}),
       ...(payload?.walkInOpen !== undefined ? { walkInOpen: Boolean(payload.walkInOpen) } : {}),
       ...(typeof payload?.themeId === 'string' && payload.themeId.trim() ? { themeId: payload.themeId.trim() } : {}),
       updatedAt: Date.now()
