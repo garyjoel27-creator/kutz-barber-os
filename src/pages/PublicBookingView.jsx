@@ -294,6 +294,22 @@ export default function PublicBookingView() {
   const [installPromptEvent, setInstallPromptEvent] = useState(null);
   const [currentStep, setCurrentStep] = useState(1); // 1: Servicio, 2: Día y Hora, 3: Confirmar
   const [selectedPromo, setSelectedPromo] = useState(null);
+  const [liveRefreshTick, setLiveRefreshTick] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bump = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        setLiveRefreshTick((t) => t + 1);
+      }
+    };
+    window.addEventListener('focus', bump);
+    const timer = setInterval(bump, 60000);
+    return () => {
+      window.removeEventListener('focus', bump);
+      clearInterval(timer);
+    };
+  }, []);
 
   const marketingPromos = useMemo(
     () =>
@@ -499,7 +515,7 @@ export default function PublicBookingView() {
     return () => {
       cancelled = true;
     };
-  }, [activeShopSlug, selectedDate, selectedService?.durationMinutes]);
+  }, [activeShopSlug, selectedDate, selectedService?.durationMinutes, liveRefreshTick]);
 
   // Calcular disponibilidad real por intervalos [slotStart, slotStart + durationMinutes) y límite de cierre
   const slotsWithAvailability = useMemo(() => {
@@ -1411,6 +1427,96 @@ export default function PublicBookingView() {
             </div>
           ) : (
             <>
+              {/* TABLÓN DE OFERTAS Y PROMOCIONES EN DIRECTO (siempre visible en Citas) */}
+              <div
+                data-testid="public-marketing-promos"
+                className="mt-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-b from-[#171C26] to-[#11151D] border border-[#F59E0B]/45 space-y-3 text-left"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-[#FBBF24] flex items-center gap-1.5">
+                    <Sparkles size={14} />
+                    <span>Tablón de Ofertas y Promociones</span>
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full bg-[#10B981]/15 border border-[#10B981]/50 text-[#34D399] text-[10px] font-black uppercase">
+                    ● En directo {marketingPromos.length > 0 ? `· ${marketingPromos.length} activas` : ''}
+                  </span>
+                </div>
+
+                {marketingPromos.length === 0 ? (
+                  <p className="text-xs text-[#9CA3AF]">
+                    Sin ofertas activas en este momento · Las nuevas promociones del salón aparecerán aquí al instante.
+                  </p>
+                ) : currentStep === 1 || bookingMode === 'walkin' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {marketingPromos.map((promo) => (
+                      <div
+                        key={promo.id}
+                        className="rounded-xl overflow-hidden bg-[#0E1219] border border-[#252A36] hover:border-[#10B981]/60 transition-all flex flex-col"
+                      >
+                        {promo.imageUrl && (
+                          <div className="relative h-36 w-full bg-[#0A0C0F] overflow-hidden">
+                            <img
+                              src={promo.imageUrl}
+                              alt={promo.title}
+                              className="w-full h-full object-cover"
+                            />
+                            {promo.price && (
+                              <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-[#F59E0B] text-[#07090C] text-xs font-black shadow-md">
+                                {promo.price}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-sm font-bold text-white leading-snug">{promo.title}</p>
+                              {!promo.imageUrl && promo.price && (
+                                <span className="px-2 py-0.5 rounded-md bg-[#F59E0B] text-[#07090C] text-xs font-black shrink-0">
+                                  {promo.price}
+                                </span>
+                              )}
+                            </div>
+                            {promo.detail && (
+                              <p className="text-xs text-[#9CA3AF] mt-1 line-clamp-2">{promo.detail}</p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="public-promo-book-btn"
+                            onClick={() => handleSelectPromo(promo)}
+                            className="w-full py-2.5 px-3 rounded-lg bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                          >
+                            <span>Reservar esta oferta →</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <details>
+                    <summary className="text-xs font-bold text-[#34D399] cursor-pointer select-none">
+                      Ver {marketingPromos.length} {marketingPromos.length === 1 ? 'oferta disponible' : 'ofertas disponibles'}
+                    </summary>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2.5">
+                      {marketingPromos.map((promo) => (
+                        <button
+                          key={promo.id}
+                          type="button"
+                          onClick={() => handleSelectPromo(promo)}
+                          className="p-2.5 rounded-xl bg-[#0E1219] border border-[#252A36] hover:border-[#10B981] text-left flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="text-xs font-bold text-white truncate">{promo.title}</span>
+                          {promo.price && (
+                            <span className="text-xs font-black text-[#FBBF24] shrink-0">{promo.price}</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </div>
+
               {(savedProfile?.clientName || savedProfile?.clientPhone) && (
                 <div
                   data-testid="returning-client-banner"
@@ -1600,70 +1706,9 @@ export default function PublicBookingView() {
                     </div>
                   )}
 
-                  {/* PASO 1: Promos Destacadas + Selecciona Servicio */}
+                  {/* PASO 1: Selecciona Servicio */}
                   {currentStep === 1 && (
                   <>
-                  {marketingPromos.length > 0 && (
-                    <div
-                      data-testid="public-marketing-promos"
-                      className="p-4 rounded-xl bg-gradient-to-b from-[#171C26] to-[#12161E] border border-[#F59E0B]/40 space-y-3 text-left"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#FBBF24] flex items-center gap-1.5">
-                          <Sparkles size={14} />
-                          <span>Promociones y Productos Destacados</span>
-                        </h3>
-                        <span className="text-[11px] text-[#9CA3AF]">Pica para reservar</span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {marketingPromos.map((promo) => (
-                          <div
-                            key={promo.id}
-                            className="rounded-xl overflow-hidden bg-[#0E1219] border border-[#252A36] hover:border-[#10B981]/60 transition-all flex flex-col"
-                          >
-                            {promo.imageUrl && (
-                              <div className="relative h-36 w-full bg-[#0A0C0F] overflow-hidden">
-                                <img
-                                  src={promo.imageUrl}
-                                  alt={promo.title}
-                                  className="w-full h-full object-cover"
-                                />
-                                {promo.price && (
-                                  <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-[#F59E0B] text-[#07090C] text-xs font-black shadow-md">
-                                    {promo.price}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                            <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
-                              <div>
-                                <div className="flex items-start justify-between gap-2">
-                                  <p className="text-sm font-bold text-white leading-snug">{promo.title}</p>
-                                  {!promo.imageUrl && promo.price && (
-                                    <span className="px-2 py-0.5 rounded-md bg-[#F59E0B] text-[#07090C] text-xs font-black shrink-0">
-                                      {promo.price}
-                                    </span>
-                                  )}
-                                </div>
-                                {promo.detail && (
-                                  <p className="text-xs text-[#9CA3AF] mt-1 line-clamp-2">{promo.detail}</p>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                data-testid="public-promo-book-btn"
-                                onClick={() => handleSelectPromo(promo)}
-                                className="w-full py-2.5 px-3 rounded-lg bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
-                              >
-                                <span>Reservar esta promo →</span>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   <div className="p-4 rounded-xl bg-[#141820]/90 border border-[#252A36] space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#9CA3AF] flex items-center gap-1.5">

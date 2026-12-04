@@ -675,5 +675,74 @@ export function registerProductionHardeningTests(runner) {
       expect(decoded.includes('https://luminadesk-gary.netlify.app/r/joseh-barber')).toBe(true);
       expect(decoded.includes('2023')).toBe(false);
     });
+
+    runner.it('H12: Booksy-style 15m/45m interval slots open exact remainder (10:45 after 45m) & release early on finish', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+      await getShopConfig(slug);
+
+      // Set Booksy 15-min interval via schedule update
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'update_shop_schedule',
+            payload: { schedule: { workDays: [1, 2, 3, 4, 5, 6], openTime: '10:00', closeTime: '18:00', slotMinutes: 15 } },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+
+      // Book 45m at 10:00 -> occupies 10:00..10:45
+      const bRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'appointment',
+            clientName: 'Marcos Booksy',
+            clientPhone: '611 999 000',
+            date: '2026-12-21',
+            timeSlot: '10:00',
+            durationMinutes: 45,
+            rgpdConsent: { acceptedPrivacy: true },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(bRes.status).toBe(201);
+      const bData = await bRes.json();
+
+      const pubDuring = await (
+        await bookingHandler(
+          new Request(`http://localhost/api/shops/${slug}/public-state?date=2026-12-21&durationMinutes=30`),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(pubDuring.availability.find((s) => s.time === '10:30')?.available).toBe(false);
+      expect(pubDuring.availability.find((s) => s.time === '10:45')?.available).toBe(true);
+
+      // Finishing early releases 10:00/10:15/10:30 immediately
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'finish',
+            payload: { appointmentId: bData.bookingId, serviceName: 'Corte', skipClientAppend: true },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+
+      const pubAfterFinish = await (
+        await bookingHandler(
+          new Request(`http://localhost/api/shops/${slug}/public-state?date=2026-12-21&durationMinutes=30`),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(pubAfterFinish.availability.find((s) => s.time === '10:30')?.available).toBe(true);
+    });
   });
 }

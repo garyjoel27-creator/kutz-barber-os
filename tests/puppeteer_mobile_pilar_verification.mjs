@@ -724,9 +724,11 @@ async function runVerification() {
     const pubPromoOk = await josePage.evaluate(() => ({
       overflow: document.documentElement.scrollWidth > window.innerWidth,
       hasBookBtn: Boolean(document.querySelector('[data-testid="public-promo-book-btn"]')),
+      hasBoardTitle: (document.querySelector('[data-testid="public-marketing-promos"]')?.textContent || '').includes('Tablón de Ofertas y Promociones'),
+      hasLivePill: (document.querySelector('[data-testid="public-marketing-promos"]')?.textContent || '').includes('En directo'),
     }));
     assert.strictEqual(pubPromoOk.overflow, false, 'Public /r/joseh-barber with promo must have 0px overflow');
-    assert.strictEqual(pubPromoOk.hasBookBtn, true, 'Public /r/joseh-barber must show clickable promo book button');
+    assert.strictEqual(pubPromoOk.hasBookBtn && pubPromoOk.hasBoardTitle && pubPromoOk.hasLivePill, true, 'Public /r/joseh-barber must show live Tablón de Ofertas y Promociones with clickable promo button');
     await josePage.click('[data-testid="public-promo-book-btn"]');
     await josePage.waitForSelector('[data-testid="selected-promo-banner"]');
 

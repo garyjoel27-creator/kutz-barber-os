@@ -489,10 +489,13 @@ const ScheduleAndServicesModalInner = ({ shop, initialTab = 'schedule', onClose,
               <div className="p-4 rounded-2xl bg-[#141820] border border-[#252A36] space-y-2.5">
                 <div className="flex items-center gap-2 text-sm font-bold text-white">
                   <Clock size={16} className="text-[#10B981]" />
-                  <span>Intervalo de citas en la web</span>
+                  <span>Intervalo de huecos libres en la web</span>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {[30, 45, 60].map((mins) => (
+                <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                  Estilo <strong className="text-white">Booksy</strong>: usa <strong className="text-[#34D399]">Cada 15 min</strong> o <strong className="text-[#34D399]">Cada 30 min</strong> para aprovechar el hueco exacto según dure cada servicio (ej. Corte 45m deja libre a los 45m). Usa <strong className="text-white">45 / 60 min</strong> para horas fijas.
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[15, 30, 45, 60].map((mins) => (
                     <button
                       key={mins}
                       type="button"
