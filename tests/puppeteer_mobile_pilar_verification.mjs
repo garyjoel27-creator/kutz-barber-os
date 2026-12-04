@@ -794,8 +794,21 @@ async function runVerification() {
     await josePage.waitForSelector('[data-testid="returning-client-banner"]');
     const recalledBanner = await josePage.evaluate(() => ({
       banner: document.querySelector('[data-testid="returning-client-banner"]')?.textContent || '',
+      hasRepeatBtn: Boolean(document.querySelector('[data-testid="repeat-last-service-btn"]')),
     }));
     assert.strictEqual(recalledBanner.banner.includes('677888999'), true, 'Returning banner must recall phone');
+    assert.strictEqual(recalledBanner.hasRepeatBtn, true, 'Returning banner must show 1-tap Repeat Last Service CTA');
+    await josePage.click('[data-testid="repeat-last-service-btn"]');
+    const jumpedToStep2 = await josePage.evaluate(() => ({
+      step1Done: (document.querySelector('[data-testid="booking-step-1"]')?.textContent || '').includes('✓'),
+      nextBtnText: document.querySelector('[data-testid="booking-next-step"]')?.textContent || '',
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+    assert.strictEqual(
+      jumpedToStep2.step1Done && jumpedToStep2.nextBtnText.includes('Continuar (') && !jumpedToStep2.overflow,
+      true,
+      `Clicking repeat-last-service-btn must jump directly to Step 2 with 0px overflow (${JSON.stringify(jumpedToStep2)})`
+    );
 
     const syncCheckCount = await josePage.evaluate(async () => {
       const s = await (await fetch('/api/shops/joseh-barber/sync', { headers: { 'x-shop-pin': '2023' } })).json();
