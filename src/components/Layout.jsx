@@ -302,7 +302,7 @@ const Layout = () => {
                     </div>
                     <div className="min-w-0">
                       <span className="text-sm font-bold text-white block leading-tight">Estudio Marketing 9:16</span>
-                      <span className="text-xs text-[#34D399] block truncate">Carteles IG, TikTok &amp; Bonos</span>
+                      <span className="text-xs text-[#34D399] block truncate">Publicar en Citas &amp; Carteles Redes</span>
                     </div>
                   </button>
 
@@ -732,7 +732,7 @@ const Layout = () => {
               {
                 icon: Sparkles,
                 title: 'Estudio Marketing 9:16',
-                sub: 'Carteles Antes/Después, Bonos y Huecos para IG/TikTok',
+                sub: 'Publicar en el Tablón de Citas + Carteles IG/WhatsApp',
                 testId: 'open-marketing-studio-btn',
                 highlight: true,
                 action: () => setIsMarketingOpen(true),

@@ -114,16 +114,42 @@ function getDayBoundsMinutes(schedule = {}, selectedDate = null) {
   return { openMins, closeMins, step, closed: Boolean(dayHours?.closed) };
 }
 
-function getUpcomingWorkingDates(workDays = [1, 2, 3, 4, 5, 6], count = 6, shop = null) {
+function getUpcomingWorkingDates(workDays = [1, 2, 3, 4, 5, 6], count = 6, shop = null, requestedDurationMinutes = null) {
   const result = [];
   const localNow = getShopLocalDateTime(shop, new Date());
   const [baseY, baseM, baseD] = localNow.isoDate.split('-').map(Number);
   const cursor = new Date(baseY, baseM - 1, baseD, 12, 0, 0);
+  const serviceDurations = Array.isArray(shop?.services)
+    ? shop.services.map((s) => Number(s?.durationMinutes)).filter((n) => !isNaN(n) && n >= 15)
+    : [];
+  const reqDur = Number(requestedDurationMinutes);
+  const minDur = !isNaN(reqDur) && reqDur >= 15
+    ? reqDur
+    : Math.max(15, serviceDurations.length > 0 ? Math.min(...serviceDurations) : Number(shop?.schedule?.slotMinutes || shop?.schedule?.slotIntervalMinutes || 15));
   let safety = 0;
 
   while (result.length < count && safety < 21) {
     const dayOfWeek = cursor.getDay();
-    if (workDays.includes(dayOfWeek) || (dayOfWeek === 0 && workDays.includes(7))) {
+    const hbd = shop?.schedule?.hoursByDay?.[dayOfWeek] || shop?.schedule?.hoursByDay?.[String(dayOfWeek)] || {};
+    const dayOpenMins = parseTimeToMins(
+      hbd?.openTime ?? shop?.schedule?.openTime ?? shop?.schedule?.startHour,
+      10 * 60
+    );
+    const dayCloseMins = parseTimeToMins(
+      hbd?.closeTime ?? shop?.schedule?.closeTime ?? shop?.schedule?.endHour,
+      20 * 60 + 30
+    );
+    const dayStep = Math.max(15, Number(shop?.schedule?.slotMinutes || shop?.schedule?.slotIntervalMinutes || 30));
+    let hasSlotLeftToday = safety > 0;
+    if (safety === 0) {
+      for (let m = dayOpenMins; m + minDur <= dayCloseMins; m += dayStep) {
+        if (m > localNow.totalMinutes) {
+          hasSlotLeftToday = true;
+          break;
+        }
+      }
+    }
+    if (!hbd?.closed && hasSlotLeftToday && (workDays.includes(dayOfWeek) || (dayOfWeek === 0 && workDays.includes(7)))) {
       const y = cursor.getFullYear();
       const m = String(cursor.getMonth() + 1).padStart(2, '0');
       const d = String(cursor.getDate()).padStart(2, '0');
@@ -219,19 +245,23 @@ export default function PublicBookingView() {
     [effectiveShop]
   );
 
+  const [bookingMode, setBookingMode] = useState('appointment'); // 'appointment' | 'walkin'
+  const [serviceCategory, setServiceCategory] = useState('all');
+  const [selectedServiceId, setSelectedServiceId] = useState(services[0]?.id || 's1');
+  const activeSvcDuration = useMemo(() => {
+    const match = services.find((s) => s.id === selectedServiceId) || services[0];
+    return Number(match?.durationMinutes) || 30;
+  }, [services, selectedServiceId]);
   const upcomingDates = useMemo(
     () =>
       getUpcomingWorkingDates(
         effectiveShop?.schedule?.workDays || [1, 2, 3, 4, 5, 6],
         6,
-        effectiveShop
+        effectiveShop,
+        activeSvcDuration
       ),
-    [effectiveShop]
+    [effectiveShop, activeSvcDuration]
   );
-
-  const [bookingMode, setBookingMode] = useState('appointment'); // 'appointment' | 'walkin'
-  const [serviceCategory, setServiceCategory] = useState('all');
-  const [selectedServiceId, setSelectedServiceId] = useState(services[0]?.id || 's1');
   const [selectedBarberId, setSelectedBarberId] = useState(() =>
     barbers.length === 1 ? barbers[0].id : 'any'
   );

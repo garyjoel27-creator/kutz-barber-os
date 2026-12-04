@@ -401,12 +401,16 @@ async function runVerification() {
 
     const mktInitial = await josePage.evaluate(() => {
       const img = document.querySelector('[data-testid="marketing-preview-img"]');
+      const pubBtn = document.querySelector('[data-testid="marketing-publish-promo-btn"]');
+      const pubRect = pubBtn ? pubBtn.getBoundingClientRect() : null;
       return {
         hasPng: Boolean(img && img.src.startsWith('data:image/png;base64,') && img.src.length > 500),
+        publishVisibleAboveFold: Boolean(pubRect && pubRect.top >= 0 && pubRect.bottom <= window.innerHeight + 2),
         noOverflow: document.documentElement.scrollWidth <= window.innerWidth,
       };
     });
     assert.strictEqual(mktInitial.hasPng, true, 'Estudio Marketing must render a real PNG preview');
+    assert.strictEqual(mktInitial.publishVisibleAboveFold, true, 'Sticky Guardar y Publicar en Tablón Clientes CTA must be visible immediately without scrolling on mobile');
     assert.strictEqual(mktInitial.noOverflow, true, 'Estudio Marketing modal must have 0px horizontal overflow at 390px');
 
     await josePage.click('[data-testid="marketing-ratio-post"]');
@@ -782,8 +786,10 @@ async function runVerification() {
       );
       btn?.click();
     });
-    await josePage.waitForSelector('button', { timeout: 5000 });
-    await new Promise((r) => setTimeout(r, 350));
+    await josePage.waitForFunction(
+      () => Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Hacer otra reserva')),
+      { timeout: 6000 }
+    );
     const afterBookState = await josePage.evaluate(() => {
       const againBtn = Array.from(document.querySelectorAll('button')).find((b) =>
         b.textContent.includes('Hacer otra reserva')
