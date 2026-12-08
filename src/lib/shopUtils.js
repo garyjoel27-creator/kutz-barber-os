@@ -397,6 +397,159 @@ export function getPublicClientProfileKey(slug) {
   return `kutz_public_client_profile_${normalizeShopSlug(slug) || DEFAULT_SHOP_SLUG}`;
 }
 
+export function getPublicBookingsKey(slug) {
+  return `kutz_public_bookings_${normalizeShopSlug(slug) || DEFAULT_SHOP_SLUG}`;
+}
+
+export function loadSavedPublicBookings(slug, storage = null) {
+  const s = storage || (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!s) return [];
+  try {
+    const raw = s.getItem(getPublicBookingsKey(slug));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((b) => b && b.id && b.cancelToken) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordSavedPublicBooking(slug, entry, storage = null) {
+  const s = storage || (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!s || !entry?.id || !entry?.cancelToken) return [];
+  try {
+    const existing = loadSavedPublicBookings(slug, s).filter((b) => String(b.id) !== String(entry.id));
+    const next = [
+      {
+        id: String(entry.id),
+        bookingCode: String(entry.bookingCode || String(entry.id).slice(-6).toUpperCase()),
+        cancelToken: String(entry.cancelToken),
+        date: String(entry.date || ''),
+        timeSlot: String(entry.timeSlot || ''),
+        serviceName: String(entry.serviceName || ''),
+        promoTitle: String(entry.promoTitle || ''),
+        createdAt: Date.now(),
+      },
+      ...existing,
+    ].slice(0, 12);
+    s.setItem(getPublicBookingsKey(slug), JSON.stringify(next));
+    return next;
+  } catch {
+    return [];
+  }
+}
+
+export function removeSavedPublicBooking(slug, bookingId, storage = null) {
+  const s = storage || (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!s || !bookingId) return [];
+  try {
+    const next = loadSavedPublicBookings(slug, s).filter((b) => String(b.id) !== String(bookingId));
+    s.setItem(getPublicBookingsKey(slug), JSON.stringify(next));
+    return next;
+  } catch {
+    return [];
+  }
+}
+
+export function extractBookingPromoInfo(apt) {
+  if (!apt || typeof apt !== 'object') return { hasPromo: false, title: '', price: '', noteText: '' };
+  const rawNotes = String(apt.notes || '').trim();
+  let promoTitle = String(apt.promo?.title || '').trim();
+  let promoPrice = String(apt.promo?.price || '').trim();
+  let noteText = rawNotes;
+
+  const tagMatch = rawNotes.match(/^Promo\s*\/\s*Producto:\s*([^·]+?)(?:\s*·\s*(.*))?$/i);
+  if (tagMatch) {
+    const inside = tagMatch[1].trim();
+    const restNote = String(tagMatch[2] || '').trim();
+    if (!promoTitle) {
+      const priceParen = inside.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+      if (priceParen) {
+        promoTitle = priceParen[1].trim();
+        if (!promoPrice) promoPrice = priceParen[2].trim();
+      } else {
+        promoTitle = inside;
+      }
+    }
+    noteText = restNote;
+  }
+  return { hasPromo: Boolean(promoTitle), title: promoTitle, price: promoPrice, noteText };
+}
+
+export async function lookupMyPublicBookings(
+  slug,
+  { phone = '', tokens = [], bookingCode = '' } = {},
+  customFetch = null
+) {
+  const fetcher = customFetch || (typeof fetch !== 'undefined' ? fetch : null);
+  const cleanTokens = Array.isArray(tokens) ? tokens.filter(Boolean) : [];
+  const cleanPhone = String(phone || '').trim();
+  const cleanCode = String(bookingCode || '').trim().toUpperCase().replace(/^#/, '');
+  if (!slug || !fetcher || (cleanTokens.length === 0 && (!normalizePhoneDigits(cleanPhone) || !cleanCode))) {
+    return { success: true, bookings: [], cancelMinMinutes: 120 };
+  }
+  try {
+    const res = await fetcher(`/api/shops/${encodeURIComponent(slug)}/booking`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'lookup_my_bookings',
+        phone: cleanPhone,
+        tokens: cleanTokens,
+        bookingCode: cleanCode,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.message || 'No se pudo consultar tus citas.', bookings: [], cancelMinMinutes: 120 };
+    }
+    return {
+      success: true,
+      bookings: Array.isArray(data.bookings) ? data.bookings : [],
+      cancelMinMinutes: Number(data.cancelMinMinutes) || 120,
+    };
+  } catch {
+    return { success: false, bookings: [], cancelMinMinutes: 120 };
+  }
+}
+
+export async function cancelMyPublicBooking(
+  slug,
+  { bookingId = '', phone = '', cancelToken = '', bookingCode = '' } = {},
+  customFetch = null
+) {
+  const fetcher = customFetch || (typeof fetch !== 'undefined' ? fetch : null);
+  if (!slug || !fetcher || (!bookingId && !bookingCode)) {
+    return { success: false, error: 'missing_params', message: 'Faltan datos para cancelar.' };
+  }
+  try {
+    const res = await fetcher(`/api/shops/${encodeURIComponent(slug)}/booking`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'cancel_booking',
+        bookingId,
+        phone: String(phone || '').trim(),
+        cancelToken: String(cancelToken || '').trim(),
+        bookingCode: String(bookingCode || '').trim().toUpperCase().replace(/^#/, ''),
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        status: res.status,
+        error: data?.error || 'cancel_failed',
+        minutesUntilStart: data?.minutesUntilStart,
+        cancelMinMinutes: data?.cancelMinMinutes || 120,
+        message: data?.message || 'No se pudo cancelar la cita.',
+      };
+    }
+    return { success: true, ...data };
+  } catch {
+    return { success: false, error: 'network_error', message: 'Error de conexión al cancelar.' };
+  }
+}
+
 export function loadSavedPublicClientProfile(slug, storage = null) {
   const s = storage || (typeof window !== 'undefined' ? window.localStorage : null);
   if (!s) return null;
@@ -745,6 +898,8 @@ export function buildAppointmentWhatsAppConfirmationUrl({
   date = '',
   timeSlot = '',
   barberName = '',
+  promoTitle = '',
+  notes = '',
   origin = '',
 } = {}) {
   const firstName = String(clientName || 'crack').trim().split(' ')[0] || 'crack';
@@ -753,7 +908,9 @@ export function buildAppointmentWhatsAppConfirmationUrl({
   const portalUrl = buildCustomerPortalUrl(origin, targetSlug);
   const whenParts = [date, timeSlot ? `a las ${timeSlot}` : ''].filter(Boolean).join(' ');
   const barberLine = barberName && barberName !== 'Cualquiera' ? `\n💈 Barbero: ${barberName}` : '';
+  const extractedPromo = promoTitle || extractBookingPromoInfo({ notes }).title;
+  const promoLine = extractedPromo ? `\n🎟️ Oferta aplicada: ${extractedPromo}` : '';
   const addressLine = shop?.address ? `\n📍 ${shop.address}` : '';
-  const msg = `¡Buenas ${firstName}! 💈 Tu cita en *${shopName}* queda CONFIRMADA:\n📅 ${whenParts || 'Próxima cita'}\n✂️ Servicio: ${serviceName}${barberLine}${addressLine}\n\n¡Te esperamos! Para tu próxima reserva en 10 seg 👉 ${portalUrl}`;
+  const msg = `¡Buenas ${firstName}! 💈 Tu cita en *${shopName}* queda CONFIRMADA:\n📅 ${whenParts || 'Próxima cita'}\n✂️ Servicio: ${serviceName}${promoLine}${barberLine}${addressLine}\n\n¡Te esperamos! Para ver o cancelar hasta 2h antes o repetir cita 👉 ${portalUrl}`;
   return buildWhatsAppUrl(phone, msg);
 }

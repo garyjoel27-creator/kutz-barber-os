@@ -839,6 +839,87 @@ async function runVerification() {
     assert.strictEqual(syncCheckCount.after, 1, 'Expected ZERO duplicate client cards after approve');
     assert.strictEqual(syncCheckCount.linkedName, 'Adrián E2E Matriculado', 'Booking must link real client name internally');
 
+    // Verify full client Promo -> Ticket -> My Bookings -> Self-Cancel (>2h) -> Owner Live Alert & Ack E2E
+    await josePage.goto(`${baseUrl}/r/joseh-barber`, { waitUntil: 'networkidle0' });
+    await josePage.waitForSelector('[data-testid="public-promo-book-btn"]');
+    await josePage.click('[data-testid="public-promo-book-btn"]');
+    await josePage.waitForSelector('[data-testid="selected-promo-banner"]');
+    // Pick >= Mañana date chip so appointment is well beyond 2h cancel cutoff
+    await josePage.evaluate(() => {
+      const dateButtons = Array.from(document.querySelectorAll('.grid.grid-cols-3.sm\\:grid-cols-6 button'));
+      const pick = dateButtons[0]?.textContent?.includes('Hoy') ? dateButtons[1] : dateButtons[0];
+      pick?.click();
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await josePage.click('[data-testid="booking-next-step"]');
+    await josePage.waitForSelector('[data-testid="public-phone-input"]');
+    await josePage.click('[data-testid="public-phone-input"]', { clickCount: 3 });
+    await josePage.type('[data-testid="public-phone-input"]', '655333444');
+    await josePage.evaluate(() => {
+      const nameEl = document.querySelector('[data-testid="public-name-input"]');
+      if (nameEl) {
+        nameEl.focus();
+      }
+      const box = document.querySelector('[data-testid="rgpd-booking-section"] input[type="checkbox"]');
+      if (box && !box.checked) box.click();
+    });
+    await josePage.click('[data-testid="public-name-input"]', { clickCount: 3 });
+    await josePage.type('[data-testid="public-name-input"]', 'Lucas SelfCancel');
+    await josePage.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button[type="submit"]')).find((b) =>
+        b.textContent.includes('Confirmar')
+      );
+      btn?.click();
+    });
+    await josePage.waitForSelector('[data-testid="ticket-promo-badge"]', { timeout: 6000 });
+    await josePage.evaluate(() => {
+      const againBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Hacer otra reserva')
+      );
+      againBtn?.click();
+    });
+    await josePage.waitForSelector('[data-testid="my-bookings-panel"]', { timeout: 5000 });
+    const myBookingsVisible = await josePage.evaluate(() => ({
+      items: document.querySelectorAll('[data-testid="my-booking-item"]').length,
+      hasLucas: (document.querySelector('[data-testid="my-bookings-panel"]')?.textContent || '').includes('Lucas SelfCancel') ||
+        (document.querySelector('[data-testid="my-bookings-panel"]')?.textContent || '').includes('Oferta'),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+    assert.strictEqual(myBookingsVisible.items >= 1 && !myBookingsVisible.overflow, true, `My Bookings panel must list active booking with 0px overflow (${JSON.stringify(myBookingsVisible)})`);
+
+    // Check Owner Live Alert sees pending Promo booking BEFORE client cancels
+    await josePage.goto(`${baseUrl}/?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
+    await josePage.waitForSelector('[data-testid="owner-live-alerts"]', { timeout: 6000 });
+    const ownerSawPromoAlert = await josePage.evaluate(() => ({
+      text: document.querySelector('[data-testid="owner-live-alerts"]')?.textContent || '',
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    }));
+    assert.strictEqual(
+      ownerSawPromoAlert.text.includes('OFERTA DEL TABLÓN') && !ownerSawPromoAlert.overflow,
+      true,
+      `Owner Hub must surface OFERTA DEL TABLÓN live alert with 0px overflow (got: ${ownerSawPromoAlert.text})`
+    );
+
+    // Return to public portal and self-cancel
+    await josePage.goto(`${baseUrl}/r/joseh-barber`, { waitUntil: 'networkidle0' });
+    await josePage.waitForSelector('[data-testid="self-cancel-booking-btn"]', { timeout: 5000 });
+    await josePage.click('[data-testid="self-cancel-booking-btn"]');
+    await josePage.waitForSelector('[data-testid="confirm-self-cancel-btn"]');
+    await josePage.click('[data-testid="confirm-self-cancel-btn"]');
+    await josePage.waitForSelector('[data-testid="self-cancel-notice"]', { timeout: 5000 });
+
+    // Owner sees "Hueco liberado" alert and acknowledges it
+    await josePage.goto(`${baseUrl}/?shop=joseh-barber&pin=2023`, { waitUntil: 'networkidle0' });
+    await josePage.waitForSelector('[data-testid^="cancelled-alert-"]', { timeout: 6000 });
+    const ownerCancelText = await josePage.evaluate(
+      () => document.querySelector('[data-testid^="cancelled-alert-"]')?.textContent || ''
+    );
+    assert.strictEqual(ownerCancelText.includes('Hueco liberado'), true, 'Owner must see live Hueco liberado alert after client self-cancellation');
+    await josePage.click('[data-testid^="ack-cancel-btn-"]');
+    await new Promise((r) => setTimeout(r, 350));
+    const cancelledStillVisible = await josePage.evaluate(() => Boolean(document.querySelector('[data-testid^="cancelled-alert-"]')));
+    assert.strictEqual(cancelledStillVisible, false, 'Clicking Enterado must acknowledge & dismiss the live cancellation alert');
+
     // Verify /entrar clean tenant login page on mobile 390x844
     await josePage.goto(`${baseUrl}/entrar`, { waitUntil: 'networkidle0' });
     const entrarCheck = await josePage.evaluate(() => ({

@@ -18,6 +18,7 @@ import {
 import { soundFx } from '../lib/soundFx';
 import {
   buildAppointmentWhatsAppConfirmationUrl,
+  extractBookingPromoInfo,
   getShopLocalDateTime,
   matchClientsByQuery,
   getActiveBarbers,
@@ -211,6 +212,7 @@ export default function VisualAgendaTimeline({
         ? shopBarbers.find((b) => String(b.id) === String(selectedBarberFilter))
         : null;
     return appointments.filter((apt) => {
+      if (apt.status === 'cancelled' || apt.status === 'rejected' || apt.status === 'expired') return false;
       const dateMatch = !apt.date ? selectedDate === todayIso : apt.date === selectedDate;
       if (!dateMatch) return false;
       if (selectedBarberFilter === 'all' || shopBarbers.length <= 1) return true;
@@ -863,16 +865,26 @@ export default function VisualAgendaTimeline({
                         )}
                       </div>
 
-                      {!isCompactSlot && heightPx >= 56 && (
-                        <p className="text-[11px] text-[#D1D5DB] truncate mt-0.5">
-                          ✂️ {apt.serviceName || 'Corte'}
-                          {apt.recipePills?.length > 0 && (
-                            <span className="text-[#34D399] font-mono ml-1.5">
-                              [{apt.recipePills.slice(0, 2).join(' ')}]
-                            </span>
-                          )}
-                        </p>
-                      )}
+                      {!isCompactSlot && heightPx >= 56 && (() => {
+                        const promoInfo = extractBookingPromoInfo(apt);
+                        return (
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5 min-w-0">
+                            <p className="text-[11px] text-[#D1D5DB] truncate">
+                              ✂️ {apt.serviceName || 'Corte'}
+                              {apt.recipePills?.length > 0 && (
+                                <span className="text-[#34D399] font-mono ml-1.5">
+                                  [{apt.recipePills.slice(0, 2).join(' ')}]
+                                </span>
+                              )}
+                            </p>
+                            {promoInfo.title && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/20 border border-[#F59E0B]/50 text-[#FBBF24] text-[10px] font-black truncate max-w-[140px]">
+                                🏷️ {promoInfo.title}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Acciones rápidas en 1 toque */}
@@ -924,6 +936,8 @@ export default function VisualAgendaTimeline({
                             date: apt.date || selectedDate || '',
                             timeSlot: apt.timeSlot || apt.time || '',
                             barberName: apt.barberName || '',
+                            promoTitle: extractBookingPromoInfo(apt).title,
+                            notes: apt.notes || '',
                           })}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -1005,6 +1019,23 @@ export default function VisualAgendaTimeline({
                 <X size={18} />
               </button>
             </div>
+
+            {modalMode === 'edit' && editingApt && (() => {
+              const info = extractBookingPromoInfo(editingApt);
+              if (!info.title && !info.noteText) return null;
+              return (
+                <div className="p-3 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/50 space-y-1">
+                  {info.title && (
+                    <p className="text-xs font-black text-[#FBBF24]">
+                      🏷️ OFERTA DEL TABLÓN: {info.title} {info.price ? `(${info.price})` : ''}
+                    </p>
+                  )}
+                  {info.noteText && (
+                    <p className="text-[11px] text-[#FDE68A]">📝 Nota cliente: {info.noteText}</p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* 1. Selector Táctil de Hora Exacta y Cuartos (:00, :15, :30, :45) */}
             <div className="space-y-2">
@@ -1218,6 +1249,8 @@ export default function VisualAgendaTimeline({
                     date: editingApt.date || selectedDate || '',
                     timeSlot: quickSlot || editingApt.timeSlot || editingApt.time || '',
                     barberName: editingApt.barberName || barberName || '',
+                    promoTitle: extractBookingPromoInfo(editingApt).title,
+                    notes: editingApt.notes || '',
                   })}
                   target="_blank"
                   rel="noopener noreferrer"

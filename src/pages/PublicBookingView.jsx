@@ -29,14 +29,19 @@ import {
   buildCustomerPortalUrl,
   buildEmergencyPhoneLink,
   buildWhatsAppUrl,
+  cancelMyPublicBooking,
   checkPublicClientPhoneStatus,
   clearPublicClientProfile,
   downloadAppointmentIcs,
   downloadSalonVCard,
+  loadSavedPublicBookings,
   loadSavedPublicClientProfile,
+  lookupMyPublicBookings,
   normalizeBarberThemeId,
   normalizePhoneDigits,
   normalizeShopSlug,
+  recordSavedPublicBooking,
+  removeSavedPublicBooking,
   savePublicClientProfile,
   getShopLocalDateTime,
   getActiveBarbers,
@@ -325,6 +330,87 @@ export default function PublicBookingView() {
   const [currentStep, setCurrentStep] = useState(1); // 1: Servicio, 2: Día y Hora, 3: Confirmar
   const [selectedPromo, setSelectedPromo] = useState(null);
   const [liveRefreshTick, setLiveRefreshTick] = useState(0);
+  const [myBookings, setMyBookings] = useState([]);
+  const [confirmCancelId, setConfirmCancelId] = useState('');
+  const [cancelBusyId, setCancelBusyId] = useState('');
+  const [cancelNotice, setCancelNotice] = useState('');
+  const [manualLookupPhone, setManualLookupPhone] = useState('');
+  const [manualLookupCode, setManualLookupCode] = useState('');
+  const [manualLookupCreds, setManualLookupCreds] = useState(null);
+  const [manualLookupMsg, setManualLookupMsg] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeShopSlug) return undefined;
+    const savedList = loadSavedPublicBookings(activeShopSlug);
+    const tokens = savedList.map((b) => b.cancelToken).filter(Boolean);
+    if (tokens.length === 0 && !manualLookupCreds) {
+      return undefined;
+    }
+    lookupMyPublicBookings(activeShopSlug, {
+      phone: manualLookupCreds?.phone || savedProfile?.clientPhone || '',
+      tokens,
+      bookingCode: manualLookupCreds?.bookingCode || '',
+    }).then((res) => {
+      if (!cancelled && res.success) {
+        setMyBookings(res.bookings || []);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeShopSlug, liveRefreshTick, savedProfile?.clientPhone, manualLookupCreds, confirmationTicket]);
+
+  const handleManualLookup = async () => {
+    setManualLookupMsg('');
+    const phone = manualLookupPhone.trim();
+    const code = manualLookupCode.trim().toUpperCase().replace(/^#/, '');
+    if (normalizePhoneDigits(phone).length < 9 || code.length < 4) {
+      setManualLookupMsg('Introduce tu teléfono (9 dígitos) y el código de reserva (#XXXXXX).');
+      return;
+    }
+    const res = await lookupMyPublicBookings(activeShopSlug, { phone, bookingCode: code });
+    if (res.success && res.bookings.length > 0) {
+      setManualLookupCreds({ phone, bookingCode: code });
+      setMyBookings(res.bookings);
+      setManualLookupMsg('');
+    } else {
+      setManualLookupMsg(res.error || 'No encontramos ninguna cita activa con ese teléfono y código.');
+    }
+  };
+
+  const handleSelfCancelBooking = async (booking) => {
+    if (!booking) return;
+    setCancelNotice('');
+    setCancelBusyId(booking.id);
+    const saved = loadSavedPublicBookings(activeShopSlug).find((b) => String(b.id) === String(booking.id));
+    const res = await cancelMyPublicBooking(activeShopSlug, {
+      bookingId: booking.id,
+      bookingCode: booking.bookingCode || manualLookupCreds?.bookingCode || '',
+      phone: manualLookupCreds?.phone || savedProfile?.clientPhone || '',
+      cancelToken: saved?.cancelToken || '',
+    });
+    setCancelBusyId('');
+    setConfirmCancelId('');
+    if (res.success) {
+      removeSavedPublicBooking(activeShopSlug, booking.id);
+      setMyBookings((prev) => prev.filter((b) => String(b.id) !== String(booking.id)));
+      setSessionBookings((prev) => prev.filter((b) => String(b.id) !== String(booking.id)));
+      setCancelNotice(`✓ Cita del ${booking.date} a las ${booking.timeSlot} cancelada. El hueco ya está libre.`);
+      setLiveRefreshTick((t) => t + 1);
+    } else {
+      setCancelNotice(res.message || 'No se pudo cancelar en la web.');
+      if (res.error === 'cancel_too_late') {
+        setMyBookings((prev) =>
+          prev.map((b) =>
+            String(b.id) === String(booking.id)
+              ? { ...b, canSelfCancel: false, minutesUntilStart: res.minutesUntilStart }
+              : b
+          )
+        );
+      }
+    }
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -762,6 +848,11 @@ export default function PublicBookingView() {
       createdAt: now,
     };
 
+    const promoRecord = selectedPromo
+      ? { id: selectedPromo.id, title: selectedPromo.title, price: selectedPromo.price || '' }
+      : null;
+
+    let serverBookingMeta = null;
     try {
       if (typeof fetch !== 'undefined') {
         const res = await fetch(
@@ -771,6 +862,7 @@ export default function PublicBookingView() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               ...newAppointment,
+              ...(promoRecord ? { promo: promoRecord } : {}),
               clientName: cleanAptName,
             }),
           }
@@ -790,6 +882,9 @@ export default function PublicBookingView() {
           setSubmitting(false);
           return;
         }
+        if (res && res.ok) {
+          serverBookingMeta = await res.json().catch(() => null);
+        }
       }
 
       const nextSaved = {
@@ -806,10 +901,24 @@ export default function PublicBookingView() {
         setSavedProfile(null);
       }
 
+      const resolvedBookingId = serverBookingMeta?.bookingId || newAppointment.id;
+      const resolvedCode = serverBookingMeta?.bookingCode || resolvedBookingId.slice(-6).toUpperCase();
+      if (serverBookingMeta?.cancelToken) {
+        recordSavedPublicBooking(activeShopSlug, {
+          id: resolvedBookingId,
+          bookingCode: resolvedCode,
+          cancelToken: serverBookingMeta.cancelToken,
+          date: selectedDate,
+          timeSlot: selectedSlot,
+          serviceName: selectedService.name,
+          promoTitle: promoRecord?.title || '',
+        });
+      }
+
       setSessionBookings((prev) => [...prev, newAppointment]);
       setConfirmationTicket({
         mode: 'appointment',
-        id: newAppointment.id.slice(-6).toUpperCase(),
+        id: resolvedCode,
         clientName: newAppointment.clientName,
         clientPhone: newAppointment.clientPhone,
         serviceName: selectedService.name,
@@ -819,6 +928,7 @@ export default function PublicBookingView() {
         date: selectedDate,
         timeSlot: selectedSlot,
         style: selectedStyle,
+        promo: promoRecord,
       });
     } finally {
       setSubmitting(false);
@@ -1279,6 +1389,18 @@ export default function PublicBookingView() {
                         {confirmationTicket.style}
                       </span>
                     </div>
+                    {confirmationTicket.promo?.title && (
+                      <div
+                        data-testid="ticket-promo-badge"
+                        className="mt-2 p-2.5 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/45 text-[#FBBF24] font-bold flex items-center justify-between gap-2"
+                      >
+                        <span>🎟️ Oferta reservada contigo: {confirmationTicket.promo.title}</span>
+                        {confirmationTicket.promo.price && <span>{confirmationTicket.promo.price}</span>}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-[#9CA3AF] pt-1">
+                      💡 Guarda tu código <strong className="text-white">#{confirmationTicket.id}</strong>: puedes ver o cancelar tu cita desde este enlace hasta 2 h antes.
+                    </p>
                   </div>
 
                   <a
@@ -1464,6 +1586,169 @@ export default function PublicBookingView() {
             </div>
           ) : (
             <>
+              {/* MIS CITAS ACTIVAS + AUTO-CANCELACIÓN SEGURA (mín. 2 h antes) */}
+              {(myBookings.length > 0 || cancelNotice) && (
+                <div
+                  data-testid="my-bookings-panel"
+                  className="mt-4 p-3.5 rounded-2xl bg-[#101318] border border-[#10B981]/50 space-y-2.5 text-left"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-[#34D399] flex items-center gap-1.5">
+                      <Calendar size={14} />
+                      <span>Mis Citas Activas ({myBookings.length})</span>
+                    </span>
+                    <span className="text-[10px] text-[#9CA3AF]">Cancelación gratis hasta 2 h antes</span>
+                  </div>
+
+                  {cancelNotice && (
+                    <p
+                      data-testid="self-cancel-notice"
+                      className="text-xs font-semibold text-[#34D399] bg-[#10B981]/12 border border-[#10B981]/35 rounded-xl px-3 py-2"
+                    >
+                      {cancelNotice}
+                    </p>
+                  )}
+
+                  <div className="space-y-2">
+                    {myBookings.map((b) => {
+                      const isConfirming = confirmCancelId === b.id;
+                      return (
+                        <div
+                          key={b.id}
+                          data-testid="my-booking-item"
+                          className="p-3 rounded-xl bg-[#0A0C0F] border border-[#252A36] space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-white">
+                                📅 {b.date} · {b.timeSlot}{' '}
+                                <span className="font-mono text-[#34D399]">#{b.bookingCode}</span>
+                              </p>
+                              <p className="text-[11px] text-[#D1D5DB] truncate">
+                                {b.serviceName} {b.barberName ? `· ${b.barberName}` : ''}
+                              </p>
+                              {b.promo?.title && (
+                                <p className="text-[11px] font-bold text-[#FBBF24] mt-0.5 truncate">
+                                  🎟️ Oferta: {b.promo.title} {b.promo.price ? `(${b.promo.price})` : ''}
+                                </p>
+                              )}
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                                b.status === 'confirmed'
+                                  ? 'bg-[#10B981]/20 text-[#34D399]'
+                                  : 'bg-[#F59E0B]/20 text-[#FCD34D]'
+                              }`}
+                            >
+                              {b.status === 'confirmed' ? 'Confirmada' : 'Pendiente'}
+                            </span>
+                          </div>
+
+                          {b.canSelfCancel ? (
+                            isConfirming ? (
+                              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#1E2430]">
+                                <span className="text-[11px] text-[#FCA5A5] font-semibold">
+                                  ¿Liberar las {b.timeSlot}?
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    data-testid="confirm-self-cancel-btn"
+                                    disabled={cancelBusyId === b.id}
+                                    onClick={() => handleSelfCancelBooking(b)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#EF4444] text-white text-[11px] font-black cursor-pointer disabled:opacity-60"
+                                  >
+                                    {cancelBusyId === b.id ? 'Cancelando...' : 'Sí, cancelar'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCancelId('')}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#1B202B] text-[#D1D5DB] text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Volver
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid="self-cancel-booking-btn"
+                                onClick={() => setConfirmCancelId(b.id)}
+                                className="w-full py-2 px-3 rounded-lg bg-[#141820] hover:bg-[#EF4444]/15 border border-[#252A36] hover:border-[#EF4444]/50 text-[#FCA5A5] text-xs font-bold cursor-pointer transition-all"
+                              >
+                                ❌ Cancelar esta cita
+                              </button>
+                            )
+                          ) : (
+                            <div
+                              data-testid="late-cancel-notice"
+                              className="pt-1.5 border-t border-[#1E2430] flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <span className="text-[11px] text-[#FCD34D] font-semibold">
+                                ⏱ Faltan menos de 2 h · avisa por WhatsApp
+                              </span>
+                              <a
+                                data-testid="late-cancel-wa-btn"
+                                href={buildWhatsAppUrl(
+                                  shopPhone,
+                                  `Hola ${shopName}, necesito cancelar o cambiar mi cita del ${b.date} a las ${b.timeSlot} (Código #${b.bookingCode}).`
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1.5 rounded-lg bg-[#10B981]/20 border border-[#10B981]/50 text-[#34D399] text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <MessageSquare size={12} />
+                                <span>Avisar WhatsApp</span>
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <details
+                data-testid="lookup-booking-drawer"
+                className="mt-3 p-3 rounded-xl bg-[#101318]/90 border border-[#252A36] text-left"
+              >
+                <summary className="text-xs font-bold text-[#9CA3AF] hover:text-white cursor-pointer select-none">
+                  🔍 ¿Ya reservaste desde otro móvil? Ver o cancelar tu cita
+                </summary>
+                <div className="mt-2.5 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="tel"
+                      data-testid="lookup-phone-input"
+                      placeholder="Tu teléfono (ej. 611222333)"
+                      value={manualLookupPhone}
+                      onChange={(e) => setManualLookupPhone(e.target.value)}
+                      className="px-3 py-2 rounded-lg bg-[#0A0C0F] border border-[#252A36] text-xs text-white focus:outline-none focus:border-[#10B981]"
+                    />
+                    <input
+                      type="text"
+                      data-testid="lookup-code-input"
+                      placeholder="Código (ej. #ABC123)"
+                      value={manualLookupCode}
+                      onChange={(e) => setManualLookupCode(e.target.value)}
+                      className="px-3 py-2 rounded-lg bg-[#0A0C0F] border border-[#252A36] text-xs text-white font-mono uppercase focus:outline-none focus:border-[#10B981]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="lookup-booking-submit"
+                    onClick={handleManualLookup}
+                    className="w-full py-2 px-3 rounded-lg bg-[#1B202B] hover:bg-[#10B981] text-white hover:text-[#07090C] border border-[#252A36] text-xs font-bold cursor-pointer transition-all"
+                  >
+                    Buscar mi cita
+                  </button>
+                  {manualLookupMsg && (
+                    <p className="text-[11px] font-semibold text-[#FCD34D]">{manualLookupMsg}</p>
+                  )}
+                </div>
+              </details>
+
               {/* TABLÓN DE OFERTAS Y PROMOCIONES EN DIRECTO (siempre visible en Citas) */}
               <div
                 data-testid="public-marketing-promos"

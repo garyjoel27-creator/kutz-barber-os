@@ -810,6 +810,14 @@ export async function dispatchBarberAction(
       local.dailySales = mergeSyncedSales([saleObj], local.dailySales);
       localUpdated = true;
     }
+  } else if (action === 'ack_cancel') {
+    local.appointments = local.appointments.map(apt => {
+      if (apt.status === 'cancelled' && (payload?.all || String(apt.id) === String(payload?.appointmentId || payload?.id))) {
+        localUpdated = true;
+        return { ...apt, cancelAlertSeen: true };
+      }
+      return apt;
+    });
   } else if (action === 'finish') {
     if (payload?.appointmentId) {
       local.appointments = local.appointments.map(apt => {

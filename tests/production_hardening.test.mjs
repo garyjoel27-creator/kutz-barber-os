@@ -8,7 +8,7 @@ import bookingHandler from '../netlify/functions/booking.js';
 import { resetMemoryStore, getShopConfig, setShopClients, getShopClients } from '../netlify/functions/lib/blobsClient.js';
 import { SYNC_INTERVAL_MS, mergeSyncedClients, dispatchBarberAction, loadLocalShopState } from '../src/lib/syncService.js';
 import { dedupeClientsByPhone, upsertClientInList } from '../src/lib/clientDedupe.js';
-import { checkPublicClientPhoneStatus, buildAppointmentWhatsAppConfirmationUrl } from '../src/lib/shopUtils.js';
+import { checkPublicClientPhoneStatus, buildAppointmentWhatsAppConfirmationUrl, getShopLocalDateTime } from '../src/lib/shopUtils.js';
 import {
   MARKETING_TEMPLATES,
   getCanvasDimensions,
@@ -787,6 +787,228 @@ export function registerProductionHardeningTests(runner) {
       const pubJson = await pubRes.json();
       expect(pubJson.shop.marketingPromos.length).toBe(1);
       expect(pubJson.shop.marketingPromos[0].title).toBe('Bono Black + Barba');
+    });
+
+    runner.it('H14: End-to-end Promo traceability, RGPD-safe lookup, 2h self-cancel guard, slot release & Owner live cancel ack', async () => {
+      resetMemoryStore();
+      const slug = 'joseh-barber';
+      const shop = await getShopConfig(slug);
+
+      // Open all days 00:00..23:59 at 15-min intervals so dynamic relative times always fit
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({
+            action: 'update_shop_schedule',
+            payload: { schedule: { workDays: [0, 1, 2, 3, 4, 5, 6], openTime: '00:00', closeTime: '23:59', slotMinutes: 15 } },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+
+      // 1. Public-state exposes default 120 min cancellation minimum notice
+      const pubInit = await (
+        await bookingHandler(
+          new Request(`http://localhost/api/shops/${slug}/public-state`),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(pubInit.shop?.cancelMinMinutes).toBe(120);
+
+      // 2. Book +48h ahead with a Tablón Bono Promo -> stores promo, returns bookingCode & cancelToken
+      const futureIso = getShopLocalDateTime(shop, new Date(Date.now() + 48 * 60 * 60 * 1000)).isoDate;
+      const bFutureRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'appointment',
+            clientName: 'Diego Bono',
+            clientPhone: '655 111 222',
+            date: futureIso,
+            timeSlot: '12:00',
+            durationMinutes: 30,
+            serviceName: 'Skin Fade',
+            notes: 'Promo / Producto: Bono Black 4 Cortes (50€)',
+            promo: { id: 'promo-bono-4', title: 'Bono Black 4 Cortes', price: '50€' },
+            rgpdConsent: { acceptedPrivacy: true },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(bFutureRes.status).toBe(201);
+      const bFuture = await bFutureRes.json();
+      expect(Boolean(bFuture.bookingCode && bFuture.bookingCode.length === 6)).toBe(true);
+      expect(Boolean(bFuture.cancelToken && bFuture.cancelToken.length >= 12)).toBe(true);
+      expect(bFuture.promo?.title).toBe('Bono Black 4 Cortes');
+
+      // 3. RGPD privacy: lookup with phone alone (no bookingCode / tokens) returns empty
+      const phoneOnlyLookup = await (
+        await bookingHandler(
+          new Request(`http://localhost/api/shops/${slug}/booking`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'lookup_my_bookings', phone: '655 111 222' }),
+          }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(phoneOnlyLookup.bookings.length).toBe(0);
+
+      // Lookup by token AND by (phone + bookingCode) return active appointment without exposing cancelToken
+      const tokenLookup = await (
+        await bookingHandler(
+          new Request(`http://localhost/api/shops/${slug}/booking`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'lookup_my_bookings', tokens: [bFuture.cancelToken] }),
+          }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(tokenLookup.bookings.length).toBe(1);
+      expect(tokenLookup.bookings[0].canSelfCancel).toBe(true);
+      expect(tokenLookup.bookings[0].promo?.title).toBe('Bono Black 4 Cortes');
+      expect(tokenLookup.bookings[0].cancelToken).toBe(undefined);
+
+      const codeLookup = await (
+        await bookingHandler(
+          new Request(`http://localhost/api/shops/${slug}/booking`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              type: 'lookup_my_bookings',
+              phone: '655111222',
+              bookingCode: bFuture.bookingCode,
+            }),
+          }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(codeLookup.bookings.length).toBe(1);
+
+      // 4. Approve attaches promo bono + note on client card and includes offer in WhatsApp confirmation
+      const approveRes = await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'approve', payload: { appointmentId: bFuture.bookingId } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(approveRes.status).toBe(200);
+      const approveJson = await approveRes.json();
+      expect(approveJson.matchedClient?.bonos?.some((b) => String(b.name).includes('Bono Black 4 Cortes'))).toBe(true);
+      expect(decodeURIComponent(approveJson.whatsappUrl || '').includes('Bono Black 4 Cortes')).toBe(true);
+
+      // GET /sync must never leak cancelToken back to dashboard state
+      const syncGet = await (
+        await syncHandler(
+          new Request(`http://localhost/api/shops/${slug}/sync`, { headers: { 'x-shop-pin': '2023' } }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(syncGet.appointments.some((a) => Boolean(a.cancelToken))).toBe(false);
+
+      // 5. Client self-cancellations >= 120 min succeed, free the slot immediately, and notify owner
+      const cancelOkRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'cancel_booking',
+            bookingId: bFuture.bookingId,
+            cancelToken: bFuture.cancelToken,
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(cancelOkRes.status).toBe(200);
+      const cancelOkJson = await cancelOkRes.json();
+      expect(cancelOkJson.cancelledBy).toBe('client');
+
+      const pubAfterCancel = await (
+        await bookingHandler(
+          new Request(`http://localhost/api/shops/${slug}/public-state?date=${futureIso}&durationMinutes=30`),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(pubAfterCancel.availability.find((s) => s.time === '12:00')?.available).toBe(true);
+
+      // Owner ack_cancel clears alert flag
+      const syncBeforeAck = await (
+        await syncHandler(
+          new Request(`http://localhost/api/shops/${slug}/sync`, { headers: { 'x-shop-pin': '2023' } }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      const cancelledApt = syncBeforeAck.appointments.find((a) => a.id === bFuture.bookingId);
+      expect(cancelledApt?.cancelledBy).toBe('client');
+      expect(cancelledApt?.cancelAlertSeen).toBe(false);
+
+      await syncHandler(
+        new Request(`http://localhost/api/shops/${slug}/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
+          body: JSON.stringify({ action: 'ack_cancel', payload: { appointmentId: bFuture.bookingId } }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      const syncAfterAck = await (
+        await syncHandler(
+          new Request(`http://localhost/api/shops/${slug}/sync`, { headers: { 'x-shop-pin': '2023' } }),
+          { params: { shopSlug: slug } }
+        )
+      ).json();
+      expect(syncAfterAck.appointments.find((a) => a.id === bFuture.bookingId)?.cancelAlertSeen).toBe(true);
+
+      // 6. Client self-cancellation < 120 min must be rejected with HTTP 400 cancel_too_late
+      const probeMs = Date.now() + 30 * 60 * 1000;
+      const probeLocal = getShopLocalDateTime(shop, new Date(probeMs));
+      const useLateNextDay = probeLocal.totalMinutes >= 23 * 60;
+      const lateLocal = useLateNextDay
+        ? getShopLocalDateTime(shop, new Date(probeMs + 60 * 60 * 1000))
+        : probeLocal;
+      const roundedMins = Math.ceil(lateLocal.totalMinutes / 15) * 15;
+      const lateSlot = `${String(Math.floor(roundedMins / 60)).padStart(2, '0')}:${String(roundedMins % 60).padStart(2, '0')}`;
+
+      const bLateRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'appointment',
+            clientName: 'Marcos Tarde',
+            clientPhone: '655 999 888',
+            date: lateLocal.isoDate,
+            timeSlot: lateSlot,
+            durationMinutes: 15,
+            serviceName: 'Arreglo Barba',
+            rgpdConsent: { acceptedPrivacy: true },
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(bLateRes.status).toBe(201);
+      const bLate = await bLateRes.json();
+
+      const lateCancelRes = await bookingHandler(
+        new Request(`http://localhost/api/shops/${slug}/booking`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'cancel_booking',
+            bookingId: bLate.bookingId,
+            cancelToken: bLate.cancelToken,
+          }),
+        }),
+        { params: { shopSlug: slug } }
+      );
+      expect(lateCancelRes.status).toBe(400);
+      const lateCancelJson = await lateCancelRes.json();
+      expect(lateCancelJson.error).toBe('cancel_too_late');
+      expect(lateCancelJson.cancelMinMinutes).toBe(120);
     });
   });
 }

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   getShopConfig,
   getShopAppointments,
@@ -87,6 +88,66 @@ function getAppointmentDuration(apt, shop) {
     if (svc?.durationMinutes) return Math.max(15, Number(svc.durationMinutes));
   }
   return Number(shop?.schedule?.slotMinutes || shop?.schedule?.slotIntervalMinutes || 30);
+}
+
+const DEFAULT_CANCEL_MIN_MINUTES = 120;
+
+function getShopCancelMinMinutes(shop) {
+  if (shop?.schedule?.cancelMinMinutes !== undefined && !isNaN(Number(shop.schedule.cancelMinMinutes))) {
+    return Math.max(0, Number(shop.schedule.cancelMinMinutes));
+  }
+  if (shop?.schedule?.cancelMinHours !== undefined && !isNaN(Number(shop.schedule.cancelMinHours))) {
+    return Math.max(0, Math.round(Number(shop.schedule.cancelMinHours) * 60));
+  }
+  return DEFAULT_CANCEL_MIN_MINUTES;
+}
+
+function computeMinutesUntilAppointment(dateIso, timeSlot, localNow) {
+  if (!dateIso || !timeSlot || !localNow?.isoDate) return -9999;
+  const [ay, am, ad] = String(dateIso).split('-').map(Number);
+  const [ny, nm, nd] = String(localNow.isoDate).split('-').map(Number);
+  if ([ay, am, ad, ny, nm, nd].some(isNaN)) return -9999;
+  const aptDayMs = Date.UTC(ay, am - 1, ad);
+  const nowDayMs = Date.UTC(ny, nm - 1, nd);
+  const diffDays = Math.round((aptDayMs - nowDayMs) / (24 * 60 * 60 * 1000));
+  const slotMins = getScheduleMinutes(timeSlot, -1);
+  if (slotMins < 0) return -9999;
+  return diffDays * 1440 + (slotMins - Number(localNow.totalMinutes || 0));
+}
+
+function sanitizeBookingPromo(rawPromo, rawNotes) {
+  if (rawPromo && typeof rawPromo === 'object' && String(rawPromo.title || '').trim()) {
+    return {
+      id: String(rawPromo.id || '').trim().slice(0, 64),
+      title: String(rawPromo.title || '').trim().slice(0, 80),
+      price: String(rawPromo.price || '').trim().slice(0, 24),
+    };
+  }
+  const m = String(rawNotes || '').trim().match(/^Promo\s*\/\s*Producto:\s*([^·]+)/i);
+  if (m) {
+    const inside = m[1].trim();
+    const p = inside.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+    return {
+      id: '',
+      title: (p ? p[1] : inside).trim().slice(0, 80),
+      price: p ? p[2].trim().slice(0, 24) : '',
+    };
+  }
+  return null;
+}
+
+function matchesBookingCredentials(apt, { tokens = [], phoneKey = '', bookingCode = '' }) {
+  if (!apt) return false;
+  const aptToken = String(apt.cancelToken || '').trim();
+  if (aptToken && Array.isArray(tokens) && tokens.some((t) => String(t || '').trim() === aptToken)) {
+    return true;
+  }
+  const aptPhoneKey = normalizePhoneKey(apt.clientPhone || apt.rawPhone || apt.phone);
+  const aptCode = String(apt.bookingCode || apt.id?.slice(-6) || '').toUpperCase().replace(/^#/, '');
+  if (phoneKey && bookingCode && aptPhoneKey && aptPhoneKey === phoneKey && aptCode === bookingCode) {
+    return true;
+  }
+  return false;
 }
 
 // Checks whether an existing appointment applies to a specific barber
@@ -385,7 +446,8 @@ export default async function handler(request, context) {
         schedule: shop.schedule,
         marketingPromos: Array.isArray(shop.marketingPromos)
           ? shop.marketingPromos.filter((p) => p && p.active !== false)
-          : []
+          : [],
+        cancelMinMinutes: getShopCancelMinMinutes(shop)
       },
       date: targetDate,
       closedOnDate: !isDayOpen,
@@ -417,6 +479,192 @@ export default async function handler(request, context) {
     }
 
     const { type, clientName, clientPhone, indicativeStyle } = body;
+
+    // SELF-SERVICE LOOKUP: list active bookings authenticated by device token or phone + #code
+    if (type === 'lookup_my_bookings') {
+      const ipHash = hashClientIp(request);
+      const rlScope = `my_bookings_${ipHash}`;
+      const rlNow = Date.now();
+      const rlState = (await getRateLimitState(shopSlug, rlScope)) || { attempts: 0, windowStart: rlNow };
+      if (rlState.windowStart && rlNow - rlState.windowStart > 15 * 60 * 1000) {
+        rlState.attempts = 0;
+        rlState.windowStart = rlNow;
+      }
+      if ((rlState.attempts || 0) >= 40) {
+        return new Response(JSON.stringify({ success: false, error: 'rate_limited', bookings: [] }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+      await setRateLimitState(shopSlug, rlScope, { attempts: (rlState.attempts || 0) + 1, windowStart: rlState.windowStart || rlNow });
+
+      const cleanTokens = Array.isArray(body.tokens) ? body.tokens.map((t) => String(t || '').trim()).filter(Boolean) : [];
+      const cleanPhoneKey = normalizePhoneKey(body.phone || body.clientPhone || '');
+      const cleanCode = String(body.bookingCode || '').trim().toUpperCase().replace(/^#/, '');
+      const cancelMinMinutes = getShopCancelMinMinutes(shop);
+
+      if (cleanTokens.length === 0 && (!cleanPhoneKey || !cleanCode)) {
+        return new Response(JSON.stringify({ success: true, bookings: [], cancelMinMinutes }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store, max-age=0' }
+        });
+      }
+
+      const localNow = getShopLocalNow(shop, rlNow);
+      const appointments = await getShopAppointments(shopSlug);
+      const matched = appointments
+        .filter((apt) => {
+          if (apt.status !== 'pending' && apt.status !== 'confirmed') return false;
+          if (apt.status === 'pending' && apt.holdExpiresAt && apt.holdExpiresAt <= rlNow) return false;
+          const minsUntil = computeMinutesUntilAppointment(apt.date, apt.timeSlot || apt.time, localNow);
+          if (minsUntil < -60) return false;
+          return matchesBookingCredentials(apt, { tokens: cleanTokens, phoneKey: cleanPhoneKey, bookingCode: cleanCode });
+        })
+        .map((apt) => {
+          const minsUntil = computeMinutesUntilAppointment(apt.date, apt.timeSlot || apt.time, localNow);
+          const promoObj = sanitizeBookingPromo(apt.promo, apt.notes);
+          return {
+            id: apt.id,
+            bookingCode: String(apt.bookingCode || apt.id.slice(-6)).toUpperCase(),
+            date: apt.date,
+            timeSlot: apt.timeSlot || apt.time,
+            durationMinutes: getAppointmentDuration(apt, shop),
+            serviceName: apt.serviceName || 'Servicio',
+            barberName: apt.barberName || '',
+            promo: promoObj,
+            status: apt.status,
+            minutesUntilStart: minsUntil,
+            canSelfCancel: minsUntil >= cancelMinMinutes,
+            cancelMinMinutes
+          };
+        })
+        .sort((a, b) => `${a.date} ${a.timeSlot}`.localeCompare(`${b.date} ${b.timeSlot}`));
+
+      return new Response(JSON.stringify({ success: true, bookings: matched, cancelMinMinutes }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store, max-age=0' }
+      });
+    }
+
+    // SELF-SERVICE CANCELLATION (enforces >= cancelMinMinutes before appointment start)
+    if (type === 'cancel_booking') {
+      const ipHash = hashClientIp(request);
+      const rlScope = `cancel_booking_${ipHash}`;
+      const rlNow = Date.now();
+      const rlState = (await getRateLimitState(shopSlug, rlScope)) || { attempts: 0, windowStart: rlNow };
+      if (rlState.windowStart && rlNow - rlState.windowStart > 15 * 60 * 1000) {
+        rlState.attempts = 0;
+        rlState.windowStart = rlNow;
+      }
+      if ((rlState.attempts || 0) >= 30) {
+        return new Response(JSON.stringify({ success: false, error: 'rate_limited', message: 'Demasiados intentos. Espera unos minutos.' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+      await setRateLimitState(shopSlug, rlScope, { attempts: (rlState.attempts || 0) + 1, windowStart: rlState.windowStart || rlNow });
+
+      const cleanId = String(body.bookingId || '').trim();
+      const cleanToken = String(body.cancelToken || '').trim();
+      const cleanPhoneKey = normalizePhoneKey(body.phone || body.clientPhone || '');
+      const cleanCode = String(body.bookingCode || '').trim().toUpperCase().replace(/^#/, '');
+      if (!cleanToken && (!cleanPhoneKey || !cleanCode)) {
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'unauthorized_cancel',
+          message: 'Introduce tu teléfono y código de reserva para cancelar.'
+        }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+
+      const cancelMinMinutes = getShopCancelMinMinutes(shop);
+      return await withShopLock(shopSlug, async () => {
+        const now = Date.now();
+        const localNow = getShopLocalNow(shop, now);
+        const appointments = await getShopAppointments(shopSlug);
+        const idx = appointments.findIndex((a) => {
+          const matchesId = cleanId ? String(a.id) === cleanId : String(a.bookingCode || a.id?.slice(-6)).toUpperCase() === cleanCode;
+          return matchesId && matchesBookingCredentials(a, { tokens: cleanToken ? [cleanToken] : [], phoneKey: cleanPhoneKey, bookingCode: cleanCode });
+        });
+        if (idx === -1) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'booking_not_found',
+            message: 'No encontramos esa reserva activa o el código no coincide.'
+          }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
+
+        const target = appointments[idx];
+        if (target.status === 'cancelled') {
+          return new Response(JSON.stringify({
+            success: true,
+            alreadyCancelled: true,
+            bookingId: target.id,
+            status: 'cancelled'
+          }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
+        if (target.status === 'rejected' || target.status === 'completed' || target.status === 'expired') {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'cannot_cancel_status',
+            message: 'Esta cita ya no está activa.'
+          }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
+
+        const minsUntil = computeMinutesUntilAppointment(target.date, target.timeSlot || target.time, localNow);
+        if (minsUntil < cancelMinMinutes) {
+          const hrsLabel = cancelMinMinutes >= 60 && cancelMinMinutes % 60 === 0
+            ? `${cancelMinMinutes / 60} horas`
+            : `${cancelMinMinutes} minutos`;
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'cancel_too_late',
+            minutesUntilStart: minsUntil,
+            cancelMinMinutes,
+            message: `Faltan menos de ${hrsLabel} para tu cita. Por respeto al hueco, avisa directamente por WhatsApp al salón.`
+          }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
+
+        appointments[idx] = {
+          ...target,
+          status: 'cancelled',
+          cancelledBy: 'client',
+          cancelledAt: now,
+          cancelAlertSeen: false,
+          holdExpiresAt: null
+        };
+        await setShopAppointments(shopSlug, appointments);
+
+        return new Response(JSON.stringify({
+          success: true,
+          bookingId: target.id,
+          bookingCode: String(target.bookingCode || target.id.slice(-6)).toUpperCase(),
+          status: 'cancelled',
+          cancelledBy: 'client',
+          date: target.date,
+          timeSlot: target.timeSlot || target.time,
+          message: 'Tu cita ha sido cancelada y el hueco ha quedado libre.'
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      });
+    }
+
     const normalizedClientPhone = normalizePhone(clientPhone);
     const clientPhoneKey = normalizePhoneKey(clientPhone);
     const trimmedProvidedName = String(clientName || '').trim();
@@ -634,8 +882,15 @@ export default async function handler(request, context) {
           : (barbers.length === 1 ? barbers[0].id : 'any');
         const resolvedBarberName = body.barberName || assignedBarber?.name || (resolvedBarberId === 'any' ? 'Cualquier Barbero' : resolvedBarberId);
 
+        const newId = `apt-${now}-${Math.random().toString(36).slice(2, 7)}`;
+        const bookingCode = newId.slice(-6).toUpperCase();
+        const cancelToken = crypto.randomBytes(6).toString('hex');
+        const promoRecord = sanitizeBookingPromo(body.promo, notes);
+
         const newAppointment = {
-          id: `apt-${now}-${Math.random().toString(36).slice(2, 7)}`,
+          id: newId,
+          bookingCode,
+          cancelToken,
           shopSlug,
           type: 'appointment',
           clientName: effectiveClientName,
@@ -654,6 +909,7 @@ export default async function handler(request, context) {
           time: slotTime,
           indicativeStyle: indicativeStyle || '',
           notes: notes || '',
+          ...(promoRecord ? { promo: promoRecord } : {}),
           rgpdConsent: rgpdConsentRecord,
           status: 'pending',
           createdAt: now,
@@ -663,8 +919,9 @@ export default async function handler(request, context) {
         appointments.push(newAppointment);
         await setShopAppointments(shopSlug, appointments);
 
+        const { cancelToken: _ct, ...safeAppointment } = newAppointment;
         const publicAppointment = {
-          ...newAppointment,
+          ...safeAppointment,
           clientName: trimmedProvidedName || 'Cliente habitual',
           matchedClientId: undefined
         };
@@ -672,6 +929,10 @@ export default async function handler(request, context) {
         return new Response(JSON.stringify({
           success: true,
           bookingId: newAppointment.id,
+          bookingCode,
+          cancelToken,
+          cancelMinMinutes: getShopCancelMinMinutes(shop),
+          promo: promoRecord || null,
           status: 'pending',
           recognizedClient: Boolean(matchedClient),
           holdExpiresAt: newAppointment.holdExpiresAt,

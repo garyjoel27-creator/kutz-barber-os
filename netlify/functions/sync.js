@@ -46,6 +46,62 @@ function safePinEqual(a, b) {
   return crypto.timingSafeEqual(Buffer.from(sA, 'utf8'), Buffer.from(sB, 'utf8'));
 }
 
+function extractPromoDetails(apt) {
+  if (apt?.promo?.title) return apt.promo;
+  const m = String(apt?.notes || '').match(/^Promo\s*\/\s*Producto:\s*([^·]+)/i);
+  if (!m) return null;
+  const inside = m[1].trim();
+  const p = inside.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+  return { title: (p ? p[1] : inside).trim(), price: p ? p[2].trim() : '' };
+}
+
+function attachPromoToClientOnApprove(client, target) {
+  const promo = extractPromoDetails(target);
+  if (!promo?.title || !client) return { changed: false, promo: null };
+  let changed = false;
+  const label = `${promo.title}${promo.price ? ` (${promo.price})` : ''}`;
+  if (!Array.isArray(client.treatments)) client.treatments = [];
+  if (client.treatments[0] && String(client.treatments[0].date) === String(target.date)) {
+    if (!String(client.treatments[0].notes || '').includes(promo.title)) {
+      client.treatments[0].notes = client.treatments[0].notes
+        ? `${client.treatments[0].notes} · Oferta: ${label}`
+        : `Oferta: ${label}`;
+      changed = true;
+    }
+  } else {
+    client.treatments.unshift({
+      id: `t-promo-${target.id}`,
+      name: target.serviceName || promo.title,
+      date: target.date || '',
+      timestamp: Date.now(),
+      formula: client.treatments[0]?.formula || target.indicativeStyle || 'Visita con oferta del tablón',
+      notes: `Oferta del tablón aplicada: ${label}`,
+    });
+    changed = true;
+  }
+
+  if (/\b(?:bono|pack|sesiones)\b/i.test(promo.title)) {
+    if (!Array.isArray(client.bonos)) client.bonos = [];
+    const already = client.bonos.some((b) => String(b.appointmentId || '') === String(target.id));
+    if (!already) {
+      const numMatch = promo.title.match(/(\d+)\s*(?:cortes?|sesiones?|citas?|servicios?|usos?)/i);
+      const totalSessions = numMatch ? Math.max(2, Math.min(20, Number(numMatch[1]))) : 4;
+      client.bonos.unshift({
+        id: `bono-qr-${target.id}`,
+        appointmentId: target.id,
+        name: promo.title,
+        totalSessions,
+        usedSessions: 1,
+        status: 'active',
+        source: 'promo_qr',
+        createdAt: Date.now(),
+      });
+      changed = true;
+    }
+  }
+  return { changed, promo };
+}
+
 async function verifyOwnerPinWithLockout(shopSlug, shop, providedOwnerPin, ipHash) {
   const bucketSlug = `ownerpin_${shopSlug}`;
   const expected = String(shop?.ownerPin || shop?.pin || '');
@@ -339,10 +395,11 @@ export default async function handler(request, context) {
 
     // Connect phone matching data for barber glanceability
     const enrichedAppointments = appointments.map(apt => {
+      const { cancelToken: _ct, ...safeApt } = apt;
       const normPhone = normalizePhone(apt.clientPhone || apt.phone);
       const matchedClient = normPhone ? clients.find(c => normalizePhone(c.phone) === normPhone) : null;
       return {
-        ...apt,
+        ...safeApt,
         matchedClientId: matchedClient ? matchedClient.id : null,
         hasExistingCard: Boolean(matchedClient),
         latestFormula: matchedClient?.treatments?.[0]?.formula || null
@@ -412,6 +469,7 @@ export default async function handler(request, context) {
           (target.matchedClientId && clients.find(c => String(c.id) === String(target.matchedClientId))) ||
           (normPhone && normPhone.length >= 9 ? clients.find(c => normalizePhone(c.phone) === normPhone) : null);
 
+        let clientsUpdated = false;
         if (!matchedClient) {
           // Create fresh 3D client profile automatically with deterministic QR ID
           matchedClient = {
@@ -437,6 +495,12 @@ export default async function handler(request, context) {
             bonos: []
           };
           clients.push(matchedClient);
+          clientsUpdated = true;
+        }
+
+        const promoResult = attachPromoToClientOnApprove(matchedClient, target);
+        if (promoResult.changed) clientsUpdated = true;
+        if (clientsUpdated) {
           await setShopClients(shopSlug, clients);
         }
 
@@ -452,18 +516,39 @@ export default async function handler(request, context) {
         const clientRawPhone = target.rawPhone || target.clientPhone || target.phone || '';
         const waPhone = formatWhatsAppNumber(clientRawPhone);
         const targetTime = target.timeSlot || target.time;
-        const waMsg = `¡Buenas ${target.clientName}! 💈 Tu cita en ${shop.name} ha sido CONFIRMADA para el ${target.date} a las ${targetTime} con ${target.barberName || target.barberId || 'tu barbero'}. ¡Te esperamos en ${shop.address}!`;
+        const promoText = promoResult.promo?.title ? `\n🎟️ Oferta aplicada: ${promoResult.promo.title}${promoResult.promo.price ? ` (${promoResult.promo.price})` : ''}` : '';
+        const waMsg = `¡Buenas ${target.clientName}! 💈 Tu cita en ${shop.name} ha sido CONFIRMADA para el ${target.date} a las ${targetTime} con ${target.barberName || target.barberId || 'tu barbero'}.${promoText} ¡Te esperamos en ${shop.address}!`;
         const whatsappUrl = waPhone
           ? `https://wa.me/${waPhone}?text=${encodeURIComponent(waMsg)}`
           : null;
 
+        const { cancelToken: _ct, ...safeTarget } = target;
         return new Response(JSON.stringify({
           success: true,
           action: 'approve',
-          appointment: target,
+          appointment: safeTarget,
           matchedClient,
           whatsappUrl
         }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+
+      // ACK CLIENT CANCELLATION ALERT
+      if (action === 'ack_cancel') {
+        const appointmentId = payload?.appointmentId || payload?.id;
+        const ackAll = Boolean(payload?.all);
+        let changed = false;
+        const nextApts = appointments.map((a) => {
+          if (a.status === 'cancelled' && (ackAll || String(a.id) === String(appointmentId))) {
+            changed = true;
+            return { ...a, cancelAlertSeen: true };
+          }
+          return a;
+        });
+        if (changed) await setShopAppointments(shopSlug, nextApts);
+        return new Response(JSON.stringify({ success: true, action: 'ack_cancel' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
         });
