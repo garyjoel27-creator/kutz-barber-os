@@ -177,10 +177,8 @@ export function registerRedesignTier4Tests(runner) {
     // ------------------------------------------------------------------------
     runner.it('T4.5: Scenario 5 — Cold Boot & Offline PWA Resilience (Cache, Quota Safety & Build Verification)', () => {
       // 1. Verify build and Netlify redirect contract
-      const redirectsPath = path.resolve(projectRoot, 'public/_redirects');
-      expect(fs.existsSync(redirectsPath)).toBe(true);
-      const redirectContent = fs.readFileSync(redirectsPath, 'utf8').trim();
-      expect(redirectContent.replace(/\s+/g, ' ')).toBe('/* /index.html 200');
+      const tomlContent = fs.readFileSync(path.resolve(projectRoot, 'netlify.toml'), 'utf8');
+      expect(/from\s*=\s*"\/\*"\s*[\r\n]+\s*to\s*=\s*"\/index\.html"\s*[\r\n]+\s*status\s*=\s*200/.test(tomlContent)).toBe(true);
 
       // 2. Offline audio synthesis operates without network
       const offlineAudioCtx = new MockAudioContext('running');

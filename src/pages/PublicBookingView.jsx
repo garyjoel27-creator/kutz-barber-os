@@ -458,6 +458,23 @@ export default function PublicBookingView() {
     setCurrentStep(2);
   };
 
+  const handleClearPromo = () => {
+    soundFx.playClick();
+    setSelectedPromo(null);
+    setNotes((prev) =>
+      String(prev || '')
+        .replace(/^Promo\s*\/\s*Producto:\s*[^·]+(?:\s*·\s*)?/i, '')
+        .trim()
+    );
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const nextUrl = new URL(window.location.href);
+      if (nextUrl.searchParams.has('promo')) {
+        nextUrl.searchParams.delete('promo');
+        window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+      }
+    }
+  };
+
   useEffect(() => {
     if (typeof window === 'undefined' || marketingPromos.length === 0 || selectedPromo) return;
     const promoParam = new URLSearchParams(window.location.search).get('promo');
@@ -868,7 +885,14 @@ export default function PublicBookingView() {
           }
         ).catch(() => null);
 
-        if (res && !res.ok) {
+        if (!res) {
+          setFormError(
+            'Sin conexión con el servidor para confirmar tu hueco. Comprueba tu red e inténtalo de nuevo o avísanos por WhatsApp.'
+          );
+          setSubmitting(false);
+          return;
+        }
+        if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
           if (errData?.paused || errData?.error === 'shop_inactive') {
             setRemotePaused(true);
@@ -915,7 +939,7 @@ export default function PublicBookingView() {
         });
       }
 
-      setSessionBookings((prev) => [...prev, newAppointment]);
+      setSessionBookings((prev) => [...prev, { ...newAppointment, id: resolvedBookingId }]);
       setConfirmationTicket({
         mode: 'appointment',
         id: resolvedCode,
@@ -1021,7 +1045,14 @@ export default function PublicBookingView() {
           }
         ).catch(() => null);
 
-        if (res && !res.ok) {
+        if (!res) {
+          setFormError(
+            'Sin conexión con el servidor para apuntarte a la cola. Comprueba tu red e inténtalo de nuevo.'
+          );
+          setSubmitting(false);
+          return;
+        }
+        if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
           if (errData?.paused || errData?.error === 'shop_inactive') {
             setRemotePaused(true);
@@ -2020,7 +2051,8 @@ export default function PublicBookingView() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setSelectedPromo(null)}
+                        data-testid="clear-promo-btn"
+                        onClick={handleClearPromo}
                         className="px-2.5 py-1 rounded-lg bg-[#0A0C0F]/70 text-[11px] font-semibold text-[#D1D5DB] hover:text-white shrink-0 cursor-pointer"
                       >
                         Quitar
@@ -2316,11 +2348,13 @@ export default function PublicBookingView() {
                       <button
                         type="button"
                         data-testid="booking-next-step"
+                        disabled={!selectedSlot}
                         onClick={() => {
+                          if (!selectedSlot) return;
                           soundFx.playClick();
                           setCurrentStep(3);
                         }}
-                        className="flex-1 py-3.5 px-4 min-h-[48px] rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#07090C] text-sm font-black uppercase flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                        className="flex-1 py-3.5 px-4 min-h-[48px] rounded-xl bg-[#10B981] hover:bg-[#34D399] disabled:opacity-45 disabled:cursor-not-allowed text-[#07090C] text-sm font-black uppercase flex items-center justify-center gap-2 cursor-pointer shadow-md"
                       >
                         <span>Continuar ({selectedSlot || 'Elige hora'})</span>
                         <ArrowRight size={17} />
@@ -2527,7 +2561,7 @@ export default function PublicBookingView() {
 
       <BarberPinLockModal
         isOpen={isPinModalOpen}
-        expectedPin={activeShop?.pin || '2023'}
+        expectedPin={activeShop?.pin || ''}
         shopName={shopName}
         onVerifyPin={verifyAndUnlockShopPin}
         onCancel={() => setIsPinModalOpen(false)}

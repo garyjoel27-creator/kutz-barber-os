@@ -379,6 +379,8 @@ const Dashboard = () => {
             clientId: prevCh.clientId,
             clientName: prevCh.clientName,
             service: prevCh.service,
+            price: prevCh.price,
+            appointmentId: prevCh.appointmentId,
           };
         }
         return baseCh;

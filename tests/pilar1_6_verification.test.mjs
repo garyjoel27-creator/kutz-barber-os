@@ -297,7 +297,12 @@ export function registerPilar1To6VerificationTests(runner) {
       resetMemoryStore();
       await getShopConfig('joseh-barber');
 
-      // 1. Book a 90-minute service (s13: Mechas o mechón blanco, 90 min, 40€) at 11:00 on Monday 2026-11-23 (occupies 11:00 -> 12:30)
+      // Dynamic future Monday (>= 8 days ahead) so the test never expires as the calendar advances
+      const mondayDate = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+      while (mondayDate.getUTCDay() !== 1) mondayDate.setUTCDate(mondayDate.getUTCDate() + 1);
+      const monday = mondayDate.toISOString().slice(0, 10);
+
+      // 1. Book a 90-minute service (s13: Mechas o mechón blanco, 90 min, 40€) at 11:00 on a future Monday (occupies 11:00 -> 12:30)
       const book1 = await bookingHandler(
         new Request('http://localhost/api/shops/joseh-barber/booking', {
           method: 'POST',
@@ -308,7 +313,7 @@ export function registerPilar1To6VerificationTests(runner) {
             clientPhone: '689014014',
             barberId: 'joseh',
             serviceId: 's13', // 90 min
-            date: '2026-11-23',
+            date: monday,
             timeSlot: '11:00',
             rgpdConsent: { acceptedPrivacy: true, acceptedWhatsapp: false }
           })
@@ -333,7 +338,7 @@ export function registerPilar1To6VerificationTests(runner) {
             clientPhone: '600111222',
             barberId: 'joseh',
             serviceId: 's5', // 30 min
-            date: '2026-11-23',
+            date: monday,
             timeSlot: '12:00',
             rgpdConsent: { acceptedPrivacy: true, acceptedWhatsapp: false }
           })
@@ -351,7 +356,7 @@ export function registerPilar1To6VerificationTests(runner) {
             action: 'add_appointment',
             payload: {
               clientName: '🔒 Bloqueo / Descanso',
-              date: '2026-11-23',
+              date: monday,
               timeSlot: '15:00',
               durationMinutes: 60,
               status: 'confirmed',
@@ -372,7 +377,7 @@ export function registerPilar1To6VerificationTests(runner) {
             clientName: 'Cliente En Descanso',
             clientPhone: '600333444',
             serviceId: 's1',
-            date: '2026-11-23',
+            date: monday,
             timeSlot: '15:00',
             rgpdConsent: { acceptedPrivacy: true, acceptedWhatsapp: false }
           })
@@ -383,7 +388,7 @@ export function registerPilar1To6VerificationTests(runner) {
 
       // 5. GET /public-state marks 11:00, 12:00, and 15:00 as available: false
       const pubRes = await bookingHandler(
-        new Request('http://localhost/api/shops/joseh-barber/public-state?date=2026-11-23', { method: 'GET' }),
+        new Request(`http://localhost/api/shops/joseh-barber/public-state?date=${monday}`, { method: 'GET' }),
         { params: { shopSlug: 'joseh-barber' } }
       );
       const pubData = await pubRes.json();

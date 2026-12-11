@@ -5,6 +5,7 @@
  */
 
 import { buildCustomerPortalUrl, normalizeShopSlug, DEFAULT_SHOP_SLUG } from './shopUtils.js';
+import { generateQrDataUrl } from './qrGenerator.js';
 
 export const MARKETING_RATIOS = {
   story: {
@@ -133,7 +134,7 @@ export function getClientMarketingPhotos(client) {
     if (b || a) {
       beforeUrl = String(b || '').trim();
       afterUrl = String(a || '').trim();
-      serviceName = String(t?.service || t?.serviceName || '').trim();
+      serviceName = String(t?.name || t?.service || t?.serviceName || '').trim();
       formula = String(t?.formula || t?.notes || '').trim();
       break;
     }
@@ -145,7 +146,9 @@ export function getClientMarketingPhotos(client) {
   }
 
   const hasMarketingConsent = Boolean(
-    client.rgpdConsent?.photosMarketing === true || client.marketingConsent === true
+    client.consent?.permissions?.photosMarketing === true ||
+      client.rgpdConsent?.photosMarketing === true ||
+      client.marketingConsent === true
   );
 
   return {
@@ -620,8 +623,10 @@ export async function renderMarketingPosterCanvas({
 
     let qrImg = null;
     if (includeQr) {
-      const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=6&data=${encodeURIComponent(bookingUrl)}`;
-      qrImg = await loadCanvasImage(qrSrc, 2200);
+      const localQrDataUrl = await generateQrDataUrl(bookingUrl, { width: 280, margin: 2 });
+      if (localQrDataUrl) {
+        qrImg = await loadCanvasImage(localQrDataUrl, 2200);
+      }
     }
 
     // Pill superior

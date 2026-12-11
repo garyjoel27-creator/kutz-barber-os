@@ -234,7 +234,7 @@ export default function MarketingStudioModal({ isOpen, onClose }) {
         : templateId === 'before_after'
         ? {
             title: String(baService || 'Resultado Destacado').trim(),
-            price: String(bonoPrice || 'Promo Look').trim(),
+            price: '',
             detail: String(baDetail || '').trim(),
             cta: 'Reservar este look',
             imageUrl: afterUrl || beforeUrl || promoImageUrl || '',

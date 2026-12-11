@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   QrCode,
@@ -23,56 +23,7 @@ import {
   buildWhatsAppUrl,
 } from '../lib/shopUtils';
 import { soundFx } from '../lib/soundFx';
-
-/**
- * Generates a deterministic 21x21 QR-style matrix from a URL string
- * so the poster always displays a crisp vector QR even when 100% offline.
- */
-function generateDeterministicMatrix(text) {
-  const size = 21;
-  const grid = Array.from({ length: size }, () => Array(size).fill(false));
-
-  const drawFinder = (r0, c0) => {
-    for (let r = 0; r < 7; r++) {
-      for (let c = 0; c < 7; c++) {
-        const isBorder = r === 0 || r === 6 || c === 0 || c === 6;
-        const isInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        grid[r0 + r][c0 + c] = isBorder || isInner;
-      }
-    }
-  };
-
-  drawFinder(0, 0);
-  drawFinder(0, size - 7);
-  drawFinder(size - 7, 0);
-
-  // Timing patterns
-  for (let i = 8; i < size - 8; i++) {
-    grid[6][i] = i % 2 === 0;
-    grid[i][6] = i % 2 === 0;
-  }
-
-  // Hash payload into data modules
-  let hash = 2166136261;
-  const str = String(text || 'kutz-madrid');
-  for (let idx = 0; idx < str.length; idx++) {
-    hash ^= str.charCodeAt(idx);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      const inTopLeft = r < 8 && c < 8;
-      const inTopRight = r < 8 && c >= size - 8;
-      const inBottomLeft = r >= size - 8 && c < 8;
-      if (inTopLeft || inTopRight || inBottomLeft || r === 6 || c === 6) continue;
-      const seed = Math.imul(hash ^ (r * 31 + c * 17), 1597334677);
-      grid[r][c] = (Math.abs(seed) + r + c) % 2 === 0;
-    }
-  }
-
-  return grid;
-}
+import { generateQrDataUrl } from '../lib/qrGenerator';
 
 export default function QRPosterModal({ isOpen, onClose, onLockScreen }) {
   const { activeShop, activeShopSlug } = useShop();
@@ -80,7 +31,8 @@ export default function QRPosterModal({ isOpen, onClose, onLockScreen }) {
   const [activeTab, setActiveTab] = useState('share'); // 'share' | 'qr'
   const [copied, setCopied] = useState(false);
   const [copiedAutoReply, setCopiedAutoReply] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [showPin, setShowPin] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
 
   const origin =
     typeof window !== 'undefined' && window.location?.origin
@@ -92,13 +44,22 @@ export default function QRPosterModal({ isOpen, onClose, onLockScreen }) {
     [origin, activeShopSlug]
   );
 
-  const qrMatrix = useMemo(() => generateDeterministicMatrix(portalUrl), [portalUrl]);
+  useEffect(() => {
+    if (!isOpen || !portalUrl) return;
+    let cancelled = false;
+    generateQrDataUrl(portalUrl, { width: 320, margin: 2 }).then((url) => {
+      if (!cancelled && url) setQrDataUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, portalUrl]);
 
   if (!isOpen) return null;
 
-  const shopName = activeShop?.name || 'KUTZ // BARBER STUDIO';
-  const shopAddress = activeShop?.address || 'Calle Mayor 14, Madrid';
-  const shopPin = activeShop?.pin || '1234';
+  const shopName = activeShop?.name || 'Tu Barbería';
+  const shopAddress = activeShop?.address || '';
+  const shopPin = activeShop?.pin || '';
   const waAutoReply = buildWhatsAppAutoReplyTemplate(shopName, portalUrl);
 
   const handleCopy = () => {
@@ -286,39 +247,19 @@ export default function QRPosterModal({ isOpen, onClose, onLockScreen }) {
                   <span>{shopAddress}</span>
                 </p>
 
-                {/* Caja blanca del código QR */}
-                <div className="my-5 mx-auto w-48 h-48 bg-white p-3 rounded-2xl shadow-lg flex items-center justify-center">
-                  {!imgFailed ? (
+                {/* Caja blanca del código QR (100% offline con fondo blindado #FFFFFF) */}
+                <div
+                  className="my-5 mx-auto w-48 h-48 p-3 rounded-2xl shadow-lg flex items-center justify-center"
+                  style={{ backgroundColor: '#FFFFFF' }}
+                >
+                  {qrDataUrl ? (
                     <img
-                      src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=4&data=${encodeURIComponent(
-                        portalUrl
-                      )}`}
+                      src={qrDataUrl}
                       alt={`QR ${shopName}`}
                       className="w-full h-full object-contain"
-                      onError={() => setImgFailed(true)}
                     />
                   ) : (
-                    <svg
-                      viewBox="0 0 21 21"
-                      className="w-full h-full"
-                      shapeRendering="crispEdges"
-                      aria-label={`QR ${shopName}`}
-                    >
-                      {qrMatrix.map((row, rIdx) =>
-                        row.map((cell, cIdx) =>
-                          cell ? (
-                            <rect
-                              key={`${rIdx}-${cIdx}`}
-                              x={cIdx}
-                              y={rIdx}
-                              width={1}
-                              height={1}
-                              fill="#07090C"
-                            />
-                          ) : null
-                        )
-                      )}
-                    </svg>
+                    <span className="text-xs font-bold text-[#111111]">Generando QR…</span>
                   )}
                 </div>
 
@@ -330,8 +271,8 @@ export default function QRPosterModal({ isOpen, onClose, onLockScreen }) {
                 </p>
               </div>
 
-              {/* Controles de Impresión y PIN */}
-              <div className="md:col-span-6 space-y-4">
+              {/* Controles de Impresión y PIN (ocultos al imprimir) */}
+              <div className="md:col-span-6 space-y-4 no-print">
                 <button
                   type="button"
                   onClick={handlePrint}
@@ -357,9 +298,14 @@ export default function QRPosterModal({ isOpen, onClose, onLockScreen }) {
                       <ShieldAlert size={16} className="text-[#10B981]" />
                       <span>PIN Privado del Barbero</span>
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-md bg-[#10B981]/15 border border-[#10B981]/40 font-mono text-sm font-black text-[#34D399]">
-                      {shopPin}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowPin((v) => !v)}
+                      className="px-2.5 py-0.5 rounded-md bg-[#10B981]/15 border border-[#10B981]/40 font-mono text-sm font-black text-[#34D399] cursor-pointer"
+                      title={showPin ? 'Ocultar PIN' : 'Mostrar PIN'}
+                    >
+                      {showPin ? (shopPin || 'Configurado') : '••••'}
+                    </button>
                   </div>
                   <p className="text-xs text-[#D1D5DB] leading-relaxed">
                     El cliente jamás ve tus fichas ni recetas. Si dejas la tablet en el mostrador, bloquea el panel con tu PIN.

@@ -17,7 +17,7 @@ import {
   Scale
 } from 'lucide-react';
 import { useShop } from '../context/ShopContext';
-import { normalizeShopSlug, buildCustomerPortalUrl } from '../lib/shopUtils';
+import { normalizeShopSlug, sanitizeSlugInput, buildCustomerPortalUrl } from '../lib/shopUtils';
 import LegalComplianceModal from './LegalComplianceModal';
 import { soundFx } from '../lib/soundFx';
 
@@ -271,7 +271,8 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
       setFormError('El nombre de la barbería es obligatorio.');
       return;
     }
-    if (!newShopSlug.trim()) {
+    const cleanSlug = normalizeShopSlug(newShopSlug);
+    if (!cleanSlug) {
       setFormError('El slug de la barbería es obligatorio.');
       return;
     }
@@ -319,7 +320,7 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
     }
 
     const payload = {
-      slug: newShopSlug.trim(),
+      slug: normalizeShopSlug(newShopSlug),
       name: newShopName.trim(),
       ...(newShopPin.trim() ? { pin: newShopPin.trim() } : {}),
       ...(newShopOwnerPin.trim() ? { ownerPin: newShopOwnerPin.trim() } : {}),
@@ -522,6 +523,7 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
           type="button"
           onClick={() => {
             soundFx.playClick();
+            setEditingSlug(null);
             setActiveTab('provision');
           }}
           className={`px-4 py-2.5 text-xs font-bold uppercase tracking-wider transition-all border-b-2 flex items-center gap-1.5 cursor-pointer ${
@@ -729,9 +731,11 @@ export default function SuperAdminManager({ onClose = null, showCloseButton = fa
                 <input
                   type="text"
                   value={newShopSlug}
-                  onChange={(e) => setNewShopSlug(normalizeShopSlug(e.target.value))}
+                  onChange={(e) => setNewShopSlug(sanitizeSlugInput(e.target.value))}
+                  onBlur={(e) => setNewShopSlug(normalizeShopSlug(e.target.value))}
+                  disabled={Boolean(editingSlug)}
                   placeholder="barberia-los-andes"
-                  className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[#141820] border border-[#252A36] focus:border-[#10B981] focus:outline-none text-white text-sm font-mono"
+                  className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[#141820] border border-[#252A36] focus:border-[#10B981] focus:outline-none text-white text-sm font-mono disabled:opacity-60 disabled:cursor-not-allowed"
                   required
                 />
               </div>

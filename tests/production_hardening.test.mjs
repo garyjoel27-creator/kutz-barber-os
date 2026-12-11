@@ -6,9 +6,10 @@ import adminHandler from '../netlify/functions/admin.js';
 import syncHandler from '../netlify/functions/sync.js';
 import bookingHandler from '../netlify/functions/booking.js';
 import { resetMemoryStore, getShopConfig, setShopClients, getShopClients } from '../netlify/functions/lib/blobsClient.js';
-import { SYNC_INTERVAL_MS, mergeSyncedClients, dispatchBarberAction, loadLocalShopState } from '../src/lib/syncService.js';
+import { SYNC_INTERVAL_MS, mergeSyncedClients, dispatchBarberAction, loadLocalShopState, fetchAdminShops } from '../src/lib/syncService.js';
 import { dedupeClientsByPhone, upsertClientInList } from '../src/lib/clientDedupe.js';
-import { checkPublicClientPhoneStatus, buildAppointmentWhatsAppConfirmationUrl, getShopLocalDateTime } from '../src/lib/shopUtils.js';
+import { checkPublicClientPhoneStatus, buildAppointmentWhatsAppConfirmationUrl, getShopLocalDateTime, normalizeShopSlug, sanitizeSlugInput } from '../src/lib/shopUtils.js';
+import { generateQrDataUrl } from '../src/lib/qrGenerator.js';
 import {
   MARKETING_TEMPLATES,
   getCanvasDimensions,
@@ -801,7 +802,16 @@ export function registerProductionHardeningTests(runner) {
           headers: { 'Content-Type': 'application/json', 'x-shop-pin': '2023' },
           body: JSON.stringify({
             action: 'update_shop_schedule',
-            payload: { schedule: { workDays: [0, 1, 2, 3, 4, 5, 6], openTime: '00:00', closeTime: '23:59', slotMinutes: 15 } },
+            payload: {
+              schedule: {
+                workDays: [0, 1, 2, 3, 4, 5, 6],
+                openTime: '00:00',
+                closeTime: '23:59',
+                slotMinutes: 15,
+                // Per-day hours override openTime/closeTime, so pin them too (test must not depend on time of day)
+                hoursByDay: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [String(d), { openTime: '00:00', closeTime: '23:59' }])),
+              },
+            },
           }),
         }),
         { params: { shopSlug: slug } }
@@ -1009,6 +1019,34 @@ export function registerProductionHardeningTests(runner) {
       const lateCancelJson = await lateCancelRes.json();
       expect(lateCancelJson.error).toBe('cancel_too_late');
       expect(lateCancelJson.cancelMinMinutes).toBe(120);
+    });
+
+    runner.it('H15: Slug hyphen typing, offline /admin auth rejection, RGPD marketing consent & offline QR generator', async () => {
+      // 1. Live typing preserves trailing hyphen while final normalization trims it
+      expect(sanitizeSlugInput('joseh-')).toBe('joseh-');
+      expect(sanitizeSlugInput('Mi Barbería-')).toBe('mi-barberia-');
+      expect(normalizeShopSlug('joseh-')).toBe('joseh');
+
+      // 2. Super-Admin auth NEVER falls back to success: true offline
+      const offlineAdmin = await fetchAdminShops('fake-offline-key', {
+        fetch: () => Promise.reject(new Error('network_down')),
+      });
+      expect(offlineAdmin.success).toBe(false);
+      expect(offlineAdmin.status).toBe(503);
+
+      // 3. Marketing Studio honors client.consent.permissions.photosMarketing and t.name
+      const photos = getClientMarketingPhotos({
+        name: 'Carlos VIP',
+        consent: { signed: true, permissions: { photosMarketing: true } },
+        treatments: [{ name: 'Low Fade + Barba', photos: { before: 'b.jpg', after: 'a.jpg' } }],
+      });
+      expect(photos.hasMarketingConsent).toBe(true);
+      expect(photos.serviceName).toBe('Low Fade + Barba');
+
+      // 4. Local offline QR generator produces a real PNG Data URL
+      const qr = await generateQrDataUrl('https://luminadesk-gary.netlify.app/r/joseh-barber');
+      expect(qr.startsWith('data:image/png;base64,')).toBe(true);
+      expect(qr.length > 200).toBe(true);
     });
   });
 }

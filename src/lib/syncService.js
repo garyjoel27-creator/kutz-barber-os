@@ -1318,12 +1318,16 @@ export async function fetchAdminShops(adminKey = '', options = {}) {
         };
       }
     } catch {
-      // Network failure only, fall back to cache below
+      // Network failure: never bypass Super-Admin auth offline
     }
   }
 
-  const localShops = getLocalShopsIndex(storage);
-  return { success: true, shops: localShops, source: 'cache' };
+  return {
+    success: false,
+    status: 503,
+    offline: true,
+    error: 'Se requiere conexión activa para autenticar el panel Super-Admin.'
+  };
 }
 
 /**

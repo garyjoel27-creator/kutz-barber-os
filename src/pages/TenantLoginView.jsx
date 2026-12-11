@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Scissors, Lock, ArrowRight, Sparkles } from 'lucide-react';
 import { useShop } from '../context/ShopContext';
-import { normalizeShopSlug } from '../lib/shopUtils';
+import { normalizeShopSlug, sanitizeSlugInput } from '../lib/shopUtils';
 import { soundFx } from '../lib/soundFx';
 
 export default function TenantLoginView() {
@@ -22,7 +22,7 @@ export default function TenantLoginView() {
     const cleanSlug = normalizeShopSlug(slugInput);
     const cleanPin = pinInput.trim();
     if (!cleanSlug) {
-      setErrorMsg('Introduce el código de tu barbería (ej. joseh-barber).');
+      setErrorMsg('Introduce el código de tu barbería (ej. mi-barberia).');
       return;
     }
     if (!/^\d{4}$/.test(cleanPin)) {
@@ -111,9 +111,10 @@ export default function TenantLoginView() {
               value={slugInput}
               onChange={(e) => {
                 setErrorMsg('');
-                setSlugInput(normalizeShopSlug(e.target.value));
+                setSlugInput(sanitizeSlugInput(e.target.value));
               }}
-              placeholder="ej. joseh-barber"
+              onBlur={(e) => setSlugInput(normalizeShopSlug(e.target.value))}
+              placeholder="ej. mi-barberia"
               autoCapitalize="none"
               autoCorrect="off"
               className="w-full px-4 py-3 rounded-xl bg-[#0A0C0F] border border-[#252A36] focus:border-[#10B981] focus:outline-none text-sm font-mono text-white"

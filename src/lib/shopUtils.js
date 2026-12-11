@@ -197,6 +197,21 @@ export function normalizeShopSlug(rawSlug) {
 }
 
 /**
+ * Permissive slug sanitizer for live typing in <input onChange>.
+ * Unlike normalizeShopSlug it KEEPS a trailing hyphen, so users can type "mi-negocio"
+ * character by character. Always run normalizeShopSlug() on blur/submit.
+ */
+export function sanitizeSlugInput(rawSlug) {
+  if (!rawSlug || typeof rawSlug !== 'string') return '';
+  return rawSlug
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '');
+}
+
+/**
  * Sanitizes shop names removing HTML/script tags
  */
 export function sanitizeShopName(rawName) {

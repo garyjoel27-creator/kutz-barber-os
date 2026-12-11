@@ -600,10 +600,9 @@ export function registerRedesignTier2Tests(runner) {
   // Boundary 14: Production Deployment & Offline Boundaries (§R5)
   // --------------------------------------------------------------------------
   runner.describe('Tier 2: Boundary 14 — Production Deployment & Offline Boundaries (R5)', () => {
-    runner.it('T2.66: public/_redirects rule ensures deep routes (/clients/3) route to index.html', () => {
-      const redirectsPath = path.resolve(projectRoot, 'public/_redirects');
-      const content = fs.readFileSync(redirectsPath, 'utf8');
-      expect(content.replace(/\s+/g, ' ')).toContain('/* /index.html 200');
+    runner.it('T2.66: netlify.toml SPA fallback ensures deep routes (/clients/3) route to index.html', () => {
+      const content = fs.readFileSync(path.resolve(projectRoot, 'netlify.toml'), 'utf8');
+      expect(/from\s*=\s*"\/\*"\s*[\r\n]+\s*to\s*=\s*"\/index\.html"\s*[\r\n]+\s*status\s*=\s*200/.test(content)).toBe(true);
     });
 
     runner.it('T2.67: App.jsx defines client-side routes for /, /dashboard, /clients, /clients/:id and wildcard * fallback', () => {

@@ -685,13 +685,10 @@ export function registerRedesignTier1Tests(runner) {
   // Feature 14: Production Netlify Deployment Verification (§R5)
   // --------------------------------------------------------------------------
   runner.describe('Tier 1: Feature 14 — Production Netlify Deployment Verification (R5)', () => {
-    runner.it('T1.66: public/_redirects contains standard SPA fallback routing rule', () => {
-      const redirectsPath = path.resolve(projectRoot, 'public/_redirects');
-      expect(fs.existsSync(redirectsPath)).toBe(true);
-      const redirects = fs.readFileSync(redirectsPath, 'utf8').trim();
-      expect(redirects).toContain('/*');
-      expect(redirects).toContain('/index.html');
-      expect(redirects).toContain('200');
+    runner.it('T1.66: netlify.toml is the single source of truth for the SPA fallback rule (no duplicate public/_redirects)', () => {
+      expect(fs.existsSync(path.resolve(projectRoot, 'public/_redirects'))).toBe(false);
+      const toml = fs.readFileSync(path.resolve(projectRoot, 'netlify.toml'), 'utf8');
+      expect(/from\s*=\s*"\/\*"\s*[\r\n]+\s*to\s*=\s*"\/index\.html"\s*[\r\n]+\s*status\s*=\s*200/.test(toml)).toBe(true);
     });
 
     runner.it('T1.67: HTML entry index.html specifies correct viewport meta tag for mobile ergonomics', () => {

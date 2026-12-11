@@ -28,7 +28,8 @@ import {
   cleanupOrphanedPromoMedia,
   maybeCreateDailySnapshot,
   listShopBackups,
-  restoreShopBackup
+  restoreShopBackup,
+  normalizeBono
 } from './lib/blobsClient.js';
 
 const PIN_MAX_FAILED_ATTEMPTS = 5;
@@ -86,16 +87,19 @@ function attachPromoToClientOnApprove(client, target) {
     if (!already) {
       const numMatch = promo.title.match(/(\d+)\s*(?:cortes?|sesiones?|citas?|servicios?|usos?)/i);
       const totalSessions = numMatch ? Math.max(2, Math.min(20, Number(numMatch[1]))) : 4;
-      client.bonos.unshift({
+      client.bonos.unshift(normalizeBono({
         id: `bono-qr-${target.id}`,
         appointmentId: target.id,
         name: promo.title,
+        title: promo.title,
         totalSessions,
+        total: totalSessions,
         usedSessions: 1,
+        used: 1,
         status: 'active',
         source: 'promo_qr',
         createdAt: Date.now(),
-      });
+      }));
       changed = true;
     }
   }
@@ -188,6 +192,47 @@ export function formatWhatsAppNumber(phone) {
     return `34${digits}`;
   }
   return digits;
+}
+
+function parseSlotMinutes(timeVal) {
+  if (typeof timeVal === 'string' && timeVal.includes(':')) {
+    const [h, m] = timeVal.split(':').map(Number);
+    if (!isNaN(h) && !isNaN(m)) return h * 60 + m;
+  }
+  return -1;
+}
+
+function isSlotTakenByOtherActive(appointments, target, shop, now) {
+  const targetStart = parseSlotMinutes(target?.timeSlot || target?.time);
+  if (targetStart < 0 || !target?.date) return false;
+  const targetDur = Math.max(15, Number(target.durationMinutes) || Number(shop?.schedule?.slotMinutes || 30));
+  const targetEnd = targetStart + targetDur;
+  const barbersCount = Array.isArray(shop?.barbers) ? shop.barbers.length : 1;
+
+  return appointments.some((other) => {
+    if (!other || String(other.id) === String(target.id)) return false;
+    if (other.date !== target.date) return false;
+    const isActive =
+      other.status === 'confirmed' ||
+      other.status === 'seated' ||
+      (other.status === 'pending' && other.holdExpiresAt && other.holdExpiresAt > now);
+    if (!isActive) return false;
+    if (
+      barbersCount > 1 &&
+      target.barberId &&
+      target.barberId !== 'any' &&
+      other.barberId &&
+      other.barberId !== 'any' &&
+      String(other.barberId) !== String(target.barberId)
+    ) {
+      return false;
+    }
+    const otherStart = parseSlotMinutes(other.timeSlot || other.time);
+    if (otherStart < 0) return false;
+    const otherDur = Math.max(15, Number(other.durationMinutes) || Number(shop?.schedule?.slotMinutes || 30));
+    const otherEnd = otherStart + otherDur;
+    return targetStart < otherEnd && targetEnd > otherStart;
+  });
 }
 
 export default async function handler(request, context) {
@@ -356,8 +401,21 @@ export default async function handler(request, context) {
     const etag = shopVersion > 0 ? `"v-${shopVersion}"` : null;
     const ifNoneMatch = request.headers.get('if-none-match');
     const sinceParam = url.searchParams.get('since');
+    const now = Date.now();
 
-    if (etag && (ifNoneMatch === etag || (sinceParam && String(sinceParam) === String(shopVersion)))) {
+    let appointments = await getShopAppointments(shopSlug);
+
+    // Auto-expire pending holds older than 10 mins BEFORE evaluating 304 Not Modified
+    let hasExpiredChanges = false;
+    appointments = appointments.map(a => {
+      if (a.status === 'pending' && a.holdExpiresAt && a.holdExpiresAt <= now) {
+        hasExpiredChanges = true;
+        return { ...a, status: 'expired' };
+      }
+      return a;
+    });
+
+    if (!hasExpiredChanges && etag && (ifNoneMatch === etag || (sinceParam && String(sinceParam) === String(shopVersion)))) {
       return new Response(null, {
         status: 304,
         headers: {
@@ -369,28 +427,20 @@ export default async function handler(request, context) {
       });
     }
 
-    let appointments = await getShopAppointments(shopSlug);
     const queue = await getShopQueue(shopSlug);
     const rawClients = await getShopClients(shopSlug);
     const clients = refreshClientMediaSignatures(shopSlug, rawClients, shop.pin);
     const dailySales = await getShopSales(shopSlug);
-    const now = Date.now();
 
-    // Auto-expire pending holds older than 10 mins
-    let hasExpiredChanges = false;
-    appointments = appointments.map(a => {
-      if (a.status === 'pending' && a.holdExpiresAt && a.holdExpiresAt <= now) {
-        hasExpiredChanges = true;
-        return { ...a, status: 'expired' };
-      }
-      return a;
-    });
-
+    let activeVersion = shopVersion;
     let activeEtag = etag;
     if (hasExpiredChanges) {
       await setShopAppointments(shopSlug, appointments);
       const nextVersion = await getShopVersion(shopSlug);
-      if (nextVersion > 0) activeEtag = `"v-${nextVersion}"`;
+      if (nextVersion > 0) {
+        activeVersion = nextVersion;
+        activeEtag = `"v-${nextVersion}"`;
+      }
     }
 
     // Connect phone matching data for barber glanceability
@@ -410,7 +460,7 @@ export default async function handler(request, context) {
       success: true,
       shopSlug,
       timestamp: now,
-      syncVersion: shopVersion,
+      syncVersion: activeVersion,
       config: safeShopConfig,
       appointments: enrichedAppointments,
       queue,
@@ -459,9 +509,23 @@ export default async function handler(request, context) {
         }
 
         const target = appointments[targetIndex];
+        const approveNow = Date.now();
+        const wasExpired =
+          target.status === 'expired' ||
+          (target.status === 'pending' && target.holdExpiresAt && target.holdExpiresAt <= approveNow);
+        if (wasExpired && isSlotTakenByOtherActive(appointments, target, shop, approveNow)) {
+          return new Response(JSON.stringify({
+            success: false,
+            error: 'slot_expired_or_taken',
+            message: 'Esta reserva expiró y el hueco ya ha sido ocupado por otra cita.'
+          }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
         target.status = 'confirmed';
         target.holdExpiresAt = null;
-        target.confirmedAt = Date.now();
+        target.confirmedAt = approveNow;
 
         // Automated Phone Matching & 3D Recetas Connection
         const normPhone = normalizePhone(target.clientPhone || target.phone);
